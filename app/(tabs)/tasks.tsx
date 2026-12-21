@@ -4,24 +4,29 @@ import {
   View,
   Text,
   TouchableOpacity,
-  FlatList,
   TextInput,
   Platform,
   KeyboardAvoidingView,
+  Alert,
   ScrollView,
 } from 'react-native';
-import { Stack } from 'expo-router';
+import { Stack, useLocalSearchParams } from 'expo-router';
 import { useAuthStore } from '@/lib/auth-store';
 import { useFamilyStore } from '@/lib/family-store';
 import { supabase } from '@/lib/supabase';
 import { colors, typography, radius, spacing, priorityColors, priorityLabels } from '@/lib/theme';
 import { formatDueDate } from '@/lib/helpers';
+import { toDateKey, fromDateKey, formatDayLabel } from '@/lib/expenses';
 import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { ModalBase } from '@/components/ModalBase';
 import { EmptyState, LoadingState } from '@/components/States';
 import type { Task, Priority } from '@/lib/types';
 import { notifyTaskAction } from '@/lib/sound-notifications';
+import { ModeSwitch } from '@/components/ModeSwitch';
+import { useAppMode } from '@/lib/mode-store';
+import { TaskCalendar } from '@/components/TaskCalendar';
+import { DateField } from '@/components/DateField';
 import {
   CheckSquare,
   Square,
@@ -33,15 +38,34 @@ import {
   Users,
   CheckCircle2,
   PartyPopper,
+  AlertCircle,
+  Clock,
+  Inbox,
+  LayoutList,
+  CalendarDays,
 } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 
 type TaskTab = 'shared' | 'personal';
+type Filter = 'pending' | 'done' | 'all';
+
+function startOfDay(d = new Date()) {
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  return x;
+}
 
 export default function TasksScreen() {
   const { user, profile } = useAuthStore();
   const { family, members, subscribe } = useFamilyStore();
-  const [tab, setTab] = useState<TaskTab>('shared');
+  const params = useLocalSearchParams<{ tab?: string; add?: string }>();
+  const [mode, setMode] = useAppMode(!!family);
+  const tab: TaskTab = mode === 'family' ? 'shared' : 'personal';
+  const setTab = (t: TaskTab) => setMode(t === 'shared' ? 'family' : 'personal');
+  const [view, setView] = useState<'list' | 'calendar'>('list');
+  const [calMonth, setCalMonth] = useState(new Date());
+  const [selectedDay, setSelectedDay] = useState(toDateKey(new Date()));
+  const [filter, setFilter] = useState<Filter>('pending');
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(false);
   const [showAddModal, setShowAddModal] = useState(false);
@@ -56,9 +80,18 @@ export default function TasksScreen() {
   const [assigneeId, setAssigneeId] = useState<string | null>(null);
   const [dueDate, setDueDate] = useState<Date | null>(null);
   const [showDatePicker, setShowDatePicker] = useState(false);
-  const [dateInput, setDateInput] = useState('');
+  const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [taskError, setTaskError] = useState<string | null>(null);
+
+  // Deep links from Home: ?tab=personal|shared and ?add=1
+  useEffect(() => {
+    if (params.tab === 'personal' || params.tab === 'shared') setTab(params.tab);
+  }, [params.tab]);
+  useEffect(() => {
+    if (params.add) openNewTask();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params.add]);
 
   // Subscribe to family realtime
   useEffect(() => {
@@ -160,6 +193,48 @@ export default function TasksScreen() {
     await supabase.from('tasks').delete().eq('id', taskId);
   };
 
+  const confirmDeleteTask = (task: Task) => {
+    const run = () => {
+      setShowAddModal(false);
+      setEditingTask(null);
+      deleteTask(task.id);
+    };
+    const msg = `"${task.title}" will be removed${task.family_id ? ' for everyone in the family' : ''}.`;
+    if (Platform.OS === 'web') {
+      // eslint-disable-next-line no-alert
+      if (typeof window !== 'undefined' && window.confirm(`Delete task?\n\n${msg}`)) run();
+    } else {
+      Alert.alert('Delete task?', msg, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive', onPress: run },
+      ]);
+    }
+  };
+
+  const resetForm = () => {
+    setEditingTask(null);
+    setTitle('');
+    setPriority('medium');
+    setAssigneeId(null);
+    setDueDate(null);
+    setTaskError(null);
+  };
+
+  const openNewTask = () => {
+    resetForm();
+    setShowAddModal(true);
+  };
+
+  const openEditTask = (task: Task) => {
+    setEditingTask(task);
+    setTitle(task.title);
+    setPriority(task.priority);
+    setAssigneeId(task.assignee_id);
+    setDueDate(task.due_at ? new Date(task.due_at) : null);
+    setTaskError(null);
+    setShowAddModal(true);
+  };
+
   const handleAddTask = async () => {
     setTaskError(null);
     if (!title.trim()) {
@@ -168,6 +243,25 @@ export default function TasksScreen() {
     }
     if (!user) return;
     setSubmitting(true);
+    if (editingTask) {
+      const patch = {
+        title: title.trim(),
+        priority,
+        assignee_id: editingTask.family_id ? assigneeId : null,
+        due_at: dueDate ? dueDate.toISOString() : null,
+      };
+      setTasks((prev) => prev.map((t) => (t.id === editingTask.id ? { ...t, ...patch } : t)));
+      const { error } = await supabase.from('tasks').update(patch).eq('id', editingTask.id);
+      setSubmitting(false);
+      if (error) {
+        setTaskError(error.message);
+        loadTasks(true);
+        return;
+      }
+      setShowAddModal(false);
+      resetForm();
+      return;
+    }
     const insertData: Record<string, unknown> = {
       user_id: user.id,
       title: title.trim(),
@@ -188,23 +282,9 @@ export default function TasksScreen() {
       setPriority('medium');
       setAssigneeId(null);
       setDueDate(null);
-      setDateInput('');
       loadTasks();
     }
     setSubmitting(false);
-  };
-
-  const handleDateSubmit = () => {
-    if (!dateInput.trim()) {
-      setDueDate(null);
-      setShowDatePicker(false);
-      return;
-    }
-    const parsed = new Date(dateInput.trim());
-    if (!isNaN(parsed.getTime())) {
-      setDueDate(parsed);
-    }
-    setShowDatePicker(false);
   };
 
   const getMemberName = (id: string | null) => {
@@ -217,6 +297,45 @@ export default function TasksScreen() {
 
   const completedCount = tasks.filter((t) => t.completed).length;
   const totalCount = tasks.length;
+  const now = new Date();
+  const todayStart = startOfDay(now);
+  const tomorrowStart = new Date(todayStart);
+  tomorrowStart.setDate(tomorrowStart.getDate() + 1);
+  const overdueCount = tasks.filter((t) => !t.completed && t.due_at && new Date(t.due_at) < now).length;
+
+  const visible = tasks.filter((t) => (filter === 'all' ? true : filter === 'done' ? t.completed : !t.completed));
+  const bucket = (t: Task) => {
+    if (t.completed) return 'done';
+    if (!t.due_at) return 'nodate';
+    const d = new Date(t.due_at);
+    if (d < now) return 'overdue';
+    if (d < tomorrowStart) return 'today';
+    return 'upcoming';
+  };
+  const sectionDefs: { key: string; title: string; icon: React.ReactNode }[] = [
+    { key: 'overdue', title: 'Overdue', icon: <AlertCircle size={14} color={colors.error[600]} strokeWidth={2.4} /> },
+    { key: 'today', title: 'Today', icon: <Clock size={14} color={colors.primary[600]} strokeWidth={2.4} /> },
+    { key: 'upcoming', title: 'Upcoming', icon: <Calendar size={14} color={colors.secondary[600]} strokeWidth={2.4} /> },
+    { key: 'nodate', title: 'Anytime', icon: <Inbox size={14} color={colors.neutral[500]} strokeWidth={2.4} /> },
+    { key: 'done', title: 'Completed', icon: <CheckCircle2 size={14} color={colors.success[600]} strokeWidth={2.4} /> },
+  ];
+  const sections = sectionDefs
+    .map((d) => ({ ...d, items: visible.filter((t) => bucket(t) === d.key) }))
+    .filter((d) => d.items.length > 0);
+
+  const dayTasks = tasks
+    .filter((t) => t.due_at && toDateKey(new Date(t.due_at)) === selectedDay)
+    .sort((x, y) => Number(x.completed) - Number(y.completed) || x.due_at!.localeCompare(y.due_at!));
+  const noDateCount = tasks.filter((t) => !t.due_at && !t.completed).length;
+
+  const openAddForDay = (key: string) => {
+    const d = fromDateKey(key);
+    d.setHours(18, 0, 0, 0);
+    resetForm();
+    setDueDate(d);
+    setShowDatePicker(false);
+    setShowAddModal(true);
+  };
 
   const renderTask = ({ item }: { item: Task }) => {
     const pc = priorityColors[item.priority];
@@ -234,7 +353,7 @@ export default function TasksScreen() {
             <Square size={28} color={colors.neutral[300]} strokeWidth={2} />
           )}
         </TouchableOpacity>
-        <View style={styles.taskBody}>
+        <TouchableOpacity style={styles.taskBody} onPress={() => openEditTask(item)} activeOpacity={0.7}>
           <Text style={[styles.taskTitle, item.completed && styles.taskTitleDone]} numberOfLines={2}>
             {item.title}
           </Text>
@@ -271,8 +390,8 @@ export default function TasksScreen() {
               <Text style={styles.celebrationText}>Task complete! Great job!</Text>
             </View>
           )}
-        </View>
-        <TouchableOpacity onPress={() => deleteTask(item.id)} style={styles.deleteBtn} hitSlop={8}>
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => confirmDeleteTask(item)} style={styles.deleteBtn} hitSlop={8}>
           <Trash2 size={18} color={colors.neutral[400]} strokeWidth={2} />
         </TouchableOpacity>
       </View>
@@ -283,70 +402,170 @@ export default function TasksScreen() {
     <View style={styles.container}>
       <Stack.Screen options={{ headerShown: false }} />
       <View style={styles.header}>
-        <Text style={styles.screenTitle}>Tasks</Text>
-        <TouchableOpacity style={styles.addButton} onPress={() => setShowAddModal(true)}>
-          <Plus size={24} color={colors.neutral[0]} strokeWidth={2.5} />
-        </TouchableOpacity>
+        <View>
+          <Text style={styles.eyebrow}>Organize</Text>
+          <Text style={styles.screenTitle}>Tasks</Text>
+        </View>
+        <View style={styles.headerActions}>
+          <View style={styles.viewToggle}>
+            <TouchableOpacity
+              style={[styles.viewBtn, view === 'list' && styles.viewBtnActive]}
+              onPress={() => setView('list')}
+              accessibilityLabel="List view"
+            >
+              <LayoutList size={18} color={view === 'list' ? colors.neutral[900] : colors.neutral[400]} strokeWidth={2.2} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.viewBtn, view === 'calendar' && styles.viewBtnActive]}
+              onPress={() => setView('calendar')}
+              accessibilityLabel="Calendar view"
+            >
+              <CalendarDays size={18} color={view === 'calendar' ? colors.neutral[900] : colors.neutral[400]} strokeWidth={2.2} />
+            </TouchableOpacity>
+          </View>
+          <TouchableOpacity
+            style={styles.addButton}
+            onPress={() => {
+              if (view === 'calendar') openAddForDay(selectedDay);
+              else {
+                openNewTask();
+              }
+            }}
+            accessibilityLabel="Add task"
+          >
+            <Plus size={24} color={colors.neutral[0]} strokeWidth={2.5} />
+          </TouchableOpacity>
+        </View>
       </View>
+
+      <ModeSwitch />
 
       {/* Progress Summary */}
-      {totalCount > 0 && (
-        <View style={styles.progressSummary}>
-          <Text style={styles.progressText}>
-            {completedCount} of {totalCount} completed
-          </Text>
-          <View style={styles.progressBarTrack}>
-            <View
-              style={[
-                styles.progressBarFill,
-                { width: `${(completedCount / totalCount) * 100}%` },
-              ]}
-            />
-          </View>
+      <View style={styles.progressCard}>
+        <View style={styles.progressStats}>
+          <ProgressStat value={totalCount - completedCount} label="Pending" color={colors.neutral[900]} />
+          <ProgressStat value={overdueCount} label="Overdue" color={overdueCount ? colors.error[600] : colors.neutral[900]} />
+          <ProgressStat value={completedCount} label="Done" color={colors.success[600]} />
         </View>
-      )}
-
-      {/* Segmented Control */}
-      <View style={styles.tabRow}>
-        <TouchableOpacity
-          style={[styles.tab, tab === 'shared' && styles.tabActive]}
-          onPress={() => setTab('shared')}
-        >
-          <Users size={16} color={tab === 'shared' ? colors.neutral[900] : colors.neutral[400]} strokeWidth={2} />
-          <Text style={[styles.tabText, tab === 'shared' && styles.tabTextActive]}>Family Shared</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.tab, tab === 'personal' && styles.tabActive]}
-          onPress={() => setTab('personal')}
-        >
-          <UserIcon size={16} color={tab === 'personal' ? colors.neutral[900] : colors.neutral[400]} strokeWidth={2} />
-          <Text style={[styles.tabText, tab === 'personal' && styles.tabTextActive]}>Personal</Text>
-        </TouchableOpacity>
+        <View style={styles.progressBarTrack}>
+          <View
+            style={[
+              styles.progressBarFill,
+              { width: `${totalCount ? (completedCount / totalCount) * 100 : 0}%` },
+            ]}
+          />
+        </View>
+        <Text style={styles.progressText}>
+          {totalCount === 0
+            ? 'No tasks yet'
+            : `${Math.round((completedCount / totalCount) * 100)}% complete · ${completedCount} of ${totalCount}`}
+        </Text>
       </View>
 
-      {loading ? (
-        <LoadingState label="Loading tasks..." />
-      ) : tasks.length === 0 ? (
-        <EmptyState
-          icon={<CheckSquare size={56} color={colors.neutral[300]} strokeWidth={1.5} />}
-          title={tab === 'shared' ? 'No shared tasks yet' : 'No personal tasks yet'}
-          subtitle="Tap the + button to add your first task."
-        />
+      {view === 'calendar' ? (
+        loading ? (
+          <LoadingState label="Loading tasks..." />
+        ) : (
+          <ScrollView contentContainerStyle={styles.listContent} showsVerticalScrollIndicator={false}>
+            <TaskCalendar
+              tasks={tasks}
+              month={calMonth}
+              selectedKey={selectedDay}
+              onSelect={setSelectedDay}
+              onMonthChange={(d) => {
+                setCalMonth(d);
+                const now = new Date();
+                setSelectedDay(
+                  d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()
+                    ? toDateKey(now)
+                    : toDateKey(d)
+                );
+              }}
+            />
+            <View style={styles.sectionHeader}>
+              <CalendarDays size={14} color={colors.neutral[600]} strokeWidth={2.4} />
+              <Text style={styles.sectionTitle}>{formatDayLabel(selectedDay)}</Text>
+              <Text style={styles.sectionCount}>{dayTasks.length}</Text>
+            </View>
+            {dayTasks.length === 0 ? (
+              <TouchableOpacity style={styles.dayEmpty} onPress={() => openAddForDay(selectedDay)}>
+                <Plus size={16} color={colors.primary[600]} strokeWidth={2.4} />
+                <Text style={styles.dayEmptyText}>Nothing due. Add a task for this day</Text>
+              </TouchableOpacity>
+            ) : (
+              dayTasks.map((item) => <View key={item.id}>{renderTask({ item })}</View>)
+            )}
+            {noDateCount > 0 && (
+              <TouchableOpacity onPress={() => { setView('list'); setFilter('pending'); }}>
+                <Text style={styles.noDateHint}>
+                  {noDateCount} pending task{noDateCount > 1 ? 's' : ''} without a due date. View in list
+                </Text>
+              </TouchableOpacity>
+            )}
+          </ScrollView>
+        )
       ) : (
-        <FlatList
-          data={tasks}
-          keyExtractor={(item) => item.id}
-          renderItem={renderTask}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-        />
+        <>
+          {/* Filters */}
+          <View style={styles.filterRow}>
+            {([
+              ['pending', 'To do'],
+              ['done', 'Completed'],
+              ['all', 'All'],
+            ] as [Filter, string][]).map(([f, label]) => (
+              <TouchableOpacity
+                key={f}
+                style={[styles.filterChip, filter === f && styles.filterChipActive]}
+                onPress={() => setFilter(f)}
+              >
+                <Text style={[styles.filterText, filter === f && styles.filterTextActive]}>{label}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {loading ? (
+            <LoadingState label="Loading tasks..." />
+          ) : sections.length === 0 ? (
+            <EmptyState
+              icon={<CheckSquare size={56} color={colors.neutral[300]} strokeWidth={1.5} />}
+              title={
+                filter === 'done'
+                  ? 'Nothing completed yet'
+                  : filter === 'pending' && totalCount > 0
+                  ? 'All caught up!'
+                  : tab === 'shared'
+                  ? 'No family tasks yet'
+                  : 'No personal tasks yet'
+              }
+              subtitle="Tap the + button to add a task."
+            />
+          ) : (
+            <ScrollView contentContainerStyle={styles.listContent} showsVerticalScrollIndicator={false}>
+              {sections.map((sec) => (
+                <View key={sec.key} style={{ marginBottom: spacing.md }}>
+                  <View style={styles.sectionHeader}>
+                    {sec.icon}
+                    <Text style={[styles.sectionTitle, sec.key === 'overdue' && { color: colors.error[600] }]}>
+                      {sec.title}
+                    </Text>
+                    <Text style={styles.sectionCount}>{sec.items.length}</Text>
+                  </View>
+                  {sec.items.map((item) => (
+                    <View key={item.id}>{renderTask({ item })}</View>
+                  ))}
+                </View>
+              ))}
+            </ScrollView>
+          )}
+
+        </>
       )}
 
       {/* Add Task Modal */}
       <ModalBase
         visible={showAddModal}
         onClose={() => setShowAddModal(false)}
-        title={tab === 'shared' ? 'New Shared Task' : 'New Personal Task'}
+        title={editingTask ? 'Edit task' : tab === 'shared' ? 'New Family Task' : 'New Personal Task'}
       >
         <KeyboardAvoidingView behavior={Platform.OS === 'web' ? undefined : 'padding'}>
           <ScrollView showsVerticalScrollIndicator={false}>
@@ -386,7 +605,7 @@ export default function TasksScreen() {
               })}
             </View>
 
-            {tab === 'shared' && (
+            {(editingTask ? !!editingTask.family_id : tab === 'shared') && (
               <>
                 <Text style={styles.fieldLabel}>Assign To</Text>
                 <View style={styles.assigneeRow}>
@@ -398,7 +617,6 @@ export default function TasksScreen() {
                     <Text style={[styles.assigneeText, !assigneeId && styles.assigneeTextActive]}>All</Text>
                   </TouchableOpacity>
                   {members
-                    .filter((m) => m.id !== user?.id)
                     .map((m) => {
                       const idx = colorIndexFor(m.id);
                       const selected = assigneeId === m.id;
@@ -410,7 +628,7 @@ export default function TasksScreen() {
                         >
                           <Avatar name={m.display_name} size={20} colorIndex={idx} />
                           <Text style={[styles.assigneeText, selected && styles.assigneeTextActive]} numberOfLines={1}>
-                            {m.display_name}
+                            {m.id === user?.id ? 'Me' : m.display_name}
                           </Text>
                         </TouchableOpacity>
                       );
@@ -420,49 +638,65 @@ export default function TasksScreen() {
             )}
 
             <Text style={styles.fieldLabel}>Due Date (optional)</Text>
-            {dueDate ? (
-              <View style={styles.dueDateRow}>
-                <Text style={styles.dueDateText}>{formatDueDate(dueDate.toISOString())}</Text>
-                <TouchableOpacity onPress={() => { setDueDate(null); setDateInput(''); }}>
-                  <Text style={styles.clearDateText}>Clear</Text>
+            <View style={styles.quickDueRow}>
+              {[
+                { label: 'Today', days: 0 },
+                { label: 'Tomorrow', days: 1 },
+                { label: 'Next week', days: 7 },
+              ].map((q) => (
+                <TouchableOpacity
+                  key={q.label}
+                  style={styles.quickDueChip}
+                  onPress={() => {
+                    const d = startOfDay();
+                    d.setDate(d.getDate() + q.days);
+                    d.setHours(18, 0, 0, 0);
+                    setDueDate(d);
+                    setShowDatePicker(false);
+                  }}
+                >
+                  <Text style={styles.quickDueText}>{q.label}</Text>
                 </TouchableOpacity>
-              </View>
-            ) : (
-              <TouchableOpacity style={styles.dateInputBtn} onPress={() => setShowDatePicker(true)}>
-                <Calendar size={18} color={colors.neutral[400]} strokeWidth={2} />
-                <Text style={styles.dateInputPlaceholder}>Tap to set date & time</Text>
-              </TouchableOpacity>
-            )}
-
-            {showDatePicker && (
-              <View style={styles.datePickerRow}>
-                <TextInput
-                  style={styles.dateTextInput}
-                  placeholder="YYYY-MM-DD HH:MM"
-                  placeholderTextColor={colors.neutral[400]}
-                  value={dateInput}
-                  onChangeText={setDateInput}
-                  autoCapitalize="none"
-                />
-                <Button label="Set" onPress={handleDateSubmit} size="sm" />
-              </View>
-            )}
+              ))}
+            </View>
+            <DateField
+              value={dueDate}
+              onChange={setDueDate}
+              mode="datetime"
+              placeholder="No due date"
+              clearable
+            />
 
             {taskError && <Text style={styles.errorText}>{taskError}</Text>}
 
             <View style={styles.submitRow}>
               <Button
-                label="Add Task"
+                label={editingTask ? 'Save changes' : 'Add Task'}
                 onPress={handleAddTask}
                 loading={submitting}
                 fullWidth
                 size="lg"
-                icon={<Plus size={20} color={colors.neutral[0]} strokeWidth={2} />}
+                icon={editingTask ? undefined : <Plus size={20} color={colors.neutral[0]} strokeWidth={2} />}
               />
+              {editingTask && (
+                <TouchableOpacity style={styles.modalDelete} onPress={() => confirmDeleteTask(editingTask)}>
+                  <Trash2 size={16} color={colors.error[600]} strokeWidth={2.2} />
+                  <Text style={styles.modalDeleteText}>Delete task</Text>
+                </TouchableOpacity>
+              )}
             </View>
           </ScrollView>
         </KeyboardAvoidingView>
       </ModalBase>
+    </View>
+  );
+}
+
+function ProgressStat({ value, label, color }: { value: number; label: string; color: string }) {
+  return (
+    <View style={{ flex: 1 }}>
+      <Text style={[styles.progressValue, { color }]}>{value}</Text>
+      <Text style={styles.progressLabel}>{label}</Text>
     </View>
   );
 }
@@ -478,7 +712,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingTop: spacing.xl + spacing.md,
-    paddingBottom: spacing.sm,
+    paddingBottom: spacing.md,
   },
   screenTitle: {
     fontSize: 28,
@@ -499,14 +733,146 @@ const styles = StyleSheet.create({
     shadowRadius: 8,
     elevation: 4,
   },
-  progressSummary: {
-    marginBottom: spacing.md,
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
   },
-  progressText: {
+  viewToggle: {
+    flexDirection: 'row',
+    backgroundColor: colors.neutral[100],
+    borderRadius: radius.full,
+    padding: 3,
+  },
+  viewBtn: {
+    width: 36,
+    height: 34,
+    borderRadius: radius.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  viewBtnActive: {
+    backgroundColor: colors.neutral[0],
+  },
+  dayEmpty: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: spacing.md,
+    borderRadius: radius.lg,
+    borderWidth: 1.5,
+    borderStyle: 'dashed',
+    borderColor: colors.primary[200],
+    backgroundColor: colors.primary[50],
+  },
+  dayEmptyText: {
     fontSize: 14,
     fontFamily: typography.fontFamilyMedium,
+    color: colors.primary[700],
+  },
+  noDateHint: {
+    fontSize: 13,
+    fontFamily: typography.fontFamilyMedium,
+    color: colors.neutral[500],
+    textAlign: 'center',
+    marginTop: spacing.md,
+  },
+  eyebrow: {
+    fontSize: 13,
+    fontFamily: typography.fontFamilyMedium,
+    color: colors.neutral[500],
+  },
+  progressCard: {
+    backgroundColor: colors.neutral[0],
+    borderRadius: radius.lg,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+    shadowColor: colors.neutral[900],
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 1,
+  },
+  progressStats: {
+    flexDirection: 'row',
+    marginBottom: spacing.sm + 4,
+  },
+  progressValue: {
+    fontSize: 22,
+    fontFamily: typography.fontFamilyBold,
+  },
+  progressLabel: {
+    fontSize: 12,
+    fontFamily: typography.fontFamilyMedium,
+    color: colors.neutral[500],
+  },
+  filterRow: {
+    flexDirection: 'row',
+    gap: 6,
+    marginBottom: spacing.md,
+  },
+  filterChip: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: 7,
+    borderRadius: radius.full,
+    borderWidth: 1,
+    borderColor: colors.neutral[200],
+    backgroundColor: colors.neutral[0],
+  },
+  filterChipActive: {
+    backgroundColor: colors.neutral[900],
+    borderColor: colors.neutral[900],
+  },
+  filterText: {
+    fontSize: 13,
+    fontFamily: typography.fontFamilyMedium,
     color: colors.neutral[600],
-    marginBottom: spacing.xs,
+  },
+  filterTextActive: {
+    color: colors.neutral[0],
+    fontFamily: typography.fontFamilyBold,
+  },
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: spacing.sm,
+    paddingHorizontal: 2,
+  },
+  sectionTitle: {
+    fontSize: 13,
+    fontFamily: typography.fontFamilyBold,
+    color: colors.neutral[700],
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  sectionCount: {
+    fontSize: 12,
+    fontFamily: typography.fontFamilyMedium,
+    color: colors.neutral[400],
+  },
+  quickDueRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginBottom: spacing.sm,
+  },
+  quickDueChip: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radius.full,
+    backgroundColor: colors.neutral[100],
+  },
+  quickDueText: {
+    fontSize: 13,
+    fontFamily: typography.fontFamilyMedium,
+    color: colors.neutral[700],
+  },
+  progressText: {
+    fontSize: 12,
+    fontFamily: typography.fontFamilyMedium,
+    color: colors.neutral[500],
+    marginTop: spacing.sm,
   },
   progressBarTrack: {
     height: 6,
@@ -758,6 +1124,19 @@ const styles = StyleSheet.create({
     fontFamily: typography.fontFamilyRegular,
     textAlign: 'center',
     marginTop: spacing.md,
+  },
+  modalDelete: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: spacing.md,
+    marginTop: spacing.sm,
+  },
+  modalDeleteText: {
+    fontSize: 15,
+    fontFamily: typography.fontFamilyBold,
+    color: colors.error[600],
   },
   submitRow: {
     marginTop: spacing.lg,

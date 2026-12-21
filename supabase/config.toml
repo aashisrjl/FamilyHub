@@ -1,2 +1,4 @@
-[functions.send-alert]
+[functions.send-email]
+# The function itself requires a signed-in user (withSupabase auth: 'user'),
+# verified against the project's JWT signing keys.
 verify_jwt = false

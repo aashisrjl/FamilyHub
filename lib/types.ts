@@ -102,3 +102,50 @@ export interface RingAlert {
   target_id: string | null;
   created_at: string;
 }
+
+export type ExpenseCategory =
+  | 'food'
+  | 'groceries'
+  | 'transport'
+  | 'bills'
+  | 'shopping'
+  | 'health'
+  | 'education'
+  | 'entertainment'
+  | 'rent'
+  | 'other';
+
+export interface Expense {
+  id: string;
+  family_id: string | null;
+  user_id: string;
+  amount: number;
+  category: ExpenseCategory;
+  note: string | null;
+  spent_on: string; // YYYY-MM-DD
+  created_at: string;
+}
+
+export interface Budget {
+  id: string;
+  family_id: string | null;
+  user_id: string;
+  category: ExpenseCategory | null; // null = overall monthly limit
+  amount: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type InvitationStatus = 'pending' | 'accepted' | 'declined' | 'cancelled';
+
+export interface FamilyInvitation {
+  id: string;
+  family_id: string;
+  family_name: string;
+  invited_email: string;
+  invited_by: string | null;
+  inviter_name: string;
+  status: InvitationStatus;
+  created_at: string;
+  responded_at: string | null;
+}

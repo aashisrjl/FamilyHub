@@ -1,8 +1,7 @@
 import { create } from 'zustand';
 import { supabase } from './supabase';
 import type { Family, Profile, MotorSession, SosAlert, RingAlert, TankType, QuickAction } from './types';
-import { generateFamilyCode } from './helpers';
-import { notifyMotorAction, notifyGateToggle, stopContinuousAlarm, notifyProximityAlert, notifyHomeArrival, notifyHomeDeparture } from './sound-notifications';
+import { notifyMotorAction, notifyGateToggle, stopContinuousAlarm, notifyProximityAlert, notifyHomeArrival, notifyHomeDeparture, showSystemNotification, playChime } from './sound-notifications';
 import { getCurrentUserLocation, updateUserLocationInDB, calculateDistance, formatDistance } from './location-utils';
 import { sendExpoPushNotification } from './push-notifications';
 import { sendEmergencyEmailToFamily, sendRingUserEmail } from './email-service';
@@ -24,6 +23,10 @@ interface FamilyState {
 
   createFamily: (name: string, userId: string) => Promise<{ error: string | null }>;
   joinFamily: (code: string, userId: string) => Promise<{ error: string | null }>;
+  acceptInvitation: (invitationId: string) => Promise<{ error: string | null }>;
+  leaveFamily: () => Promise<{ error: string | null }>;
+  /** Fires when another person joins the current family (for in-app banners). */
+  lastJoined: { name: string; at: number } | null;
   subscribe: (familyId: string) => void;
   unsubscribe: () => void;
   fetchMotorSession: (familyId: string) => Promise<void>;
@@ -48,6 +51,29 @@ interface FamilyState {
 
 let subscriptions: { unsubscribe: () => void }[] = [];
 let subscribedFamilyId: string | null = null;
+
+/** Push-notify existing members that someone joined (best effort). */
+async function announceJoin(family: Family, userId: string) {
+  try {
+    const { data } = await supabase.from('profiles').select('id, display_name, push_token').eq('family_id', family.id);
+    const rows = (data ?? []) as Pick<Profile, 'id' | 'display_name' | 'push_token'>[];
+    const me = rows.find((r) => r.id === userId);
+    const tokens = rows
+      .filter((r) => r.id !== userId)
+      .map((r) => r.push_token)
+      .filter((t): t is string => !!t);
+    if (tokens.length) {
+      await sendExpoPushNotification(
+        tokens,
+        'New family member',
+        `${me?.display_name ?? 'Someone'} joined ${family.name} on FamilyHub`,
+        { type: 'family_join', familyId: family.id }
+      );
+    }
+  } catch {
+    // best effort
+  }
+}
 let activeHubChannel: ReturnType<typeof supabase.channel> | null = null;
 let memberGeofenceState = new Map<string, boolean>();
 
@@ -75,81 +101,73 @@ export const useFamilyStore = create<FamilyState>((set, get) => ({
 
   createFamily: async (name, userId) => {
     set({ error: null, loading: true });
-    const code = generateFamilyCode();
 
-    // Fetch creator's GPS location to establish Family Home Location automatically
+    // Creator's GPS location becomes the Family Home location (optional).
     const initialLoc = await getCurrentUserLocation();
 
-    const familyData: any = {
-      name,
-      code,
-      created_by: userId,
-    };
+    const { data: fam, error } = await supabase.rpc('create_family', {
+      p_name: name,
+      p_home_latitude: initialLoc?.latitude ?? null,
+      p_home_longitude: initialLoc?.longitude ?? null,
+    });
+    if (error || !fam) {
+      const msg = error?.message ?? 'Could not create the family.';
+      set({ error: msg, loading: false });
+      return { error: msg };
+    }
+
     if (initialLoc) {
-      familyData.home_latitude = initialLoc.latitude;
-      familyData.home_longitude = initialLoc.longitude;
-      familyData.home_address_name = 'Family Home';
-      familyData.home_radius_meters = 200;
+      await supabase
+        .from('profiles')
+        .update({
+          latitude: initialLoc.latitude,
+          longitude: initialLoc.longitude,
+          location_updated_at: new Date().toISOString(),
+        })
+        .eq('id', userId);
     }
-
-    const { data: fam, error: famError } = await supabase
-      .from('families')
-      .insert(familyData)
-      .select()
-      .single();
-    if (famError) {
-      set({ error: famError.message, loading: false });
-      return { error: famError.message };
-    }
-
-    const profileUpdateData: any = { family_id: fam.id, role: 'admin' };
-    if (initialLoc) {
-      profileUpdateData.latitude = initialLoc.latitude;
-      profileUpdateData.longitude = initialLoc.longitude;
-      profileUpdateData.location_updated_at = new Date().toISOString();
-    }
-
-    const { error: profileError } = await supabase
-      .from('profiles')
-      .update(profileUpdateData)
-      .eq('id', userId);
-    if (profileError) {
-      set({ error: profileError.message, loading: false });
-      return { error: profileError.message };
-    }
-    set({ family: fam as Family, myLocation: initialLoc, loading: false });
-    get().subscribe(fam.id);
+    set({ family: fam as Family, members: [], membersReady: false, myLocation: initialLoc, loading: false });
+    get().subscribe((fam as Family).id);
     return { error: null };
   },
 
   joinFamily: async (code, userId) => {
     set({ error: null, loading: true });
-    const cleanCode = code.trim().toUpperCase();
-    const { data: fam, error: famError } = await supabase
-      .from('families')
-      .select('*')
-      .ilike('code', cleanCode)
-      .maybeSingle();
-    if (famError) {
-      set({ error: famError.message, loading: false });
-      return { error: famError.message };
+    const { data: fam, error } = await supabase.rpc('join_family_by_code', { p_code: code.trim().toUpperCase() });
+    if (error || !fam) {
+      const msg = error?.message ?? 'Could not join this family.';
+      set({ error: msg, loading: false });
+      return { error: msg };
     }
-    if (!fam) {
-      set({ error: `Family code "${cleanCode}" not found. Check the code and try again.`, loading: false });
-      return { error: 'Family code not found' };
-    }
-    const { error: profileError } = await supabase
-      .from('profiles')
-      .update({ family_id: fam.id, role: 'member' })
-      .eq('id', userId);
-    if (profileError) {
-      set({ error: profileError.message, loading: false });
-      return { error: profileError.message };
-    }
-    set({ family: fam as Family, loading: false });
-    get().subscribe(fam.id);
+    set({ family: fam as Family, members: [], membersReady: false, loading: false });
+    get().subscribe((fam as Family).id);
+    announceJoin(fam as Family, userId);
     return { error: null };
   },
+
+  acceptInvitation: async (invitationId) => {
+    set({ error: null, loading: true });
+    const { data: fam, error } = await supabase.rpc('accept_family_invitation', { p_invitation_id: invitationId });
+    if (error || !fam) {
+      const msg = error?.message ?? 'Could not accept the invitation.';
+      set({ error: msg, loading: false });
+      return { error: msg };
+    }
+    set({ family: fam as Family, members: [], membersReady: false, loading: false });
+    get().subscribe((fam as Family).id);
+    const { data: auth } = await supabase.auth.getUser();
+    if (auth.user) announceJoin(fam as Family, auth.user.id);
+    return { error: null };
+  },
+
+  leaveFamily: async () => {
+    const { error } = await supabase.rpc('leave_family');
+    if (error) return { error: error.message };
+    get().unsubscribe();
+    return { error: null };
+  },
+
+  lastJoined: null,
 
   subscribe: (familyId) => {
     // If already subscribed to this family, do nothing — avoids wiping data and blinking
@@ -206,7 +224,19 @@ export const useFamilyStore = create<FamilyState>((set, get) => ({
             .eq('family_id', familyId)
             .order('display_name')
             .then(({ data }) => {
-              if (data) set({ members: data as Profile[] });
+              if (!data) return;
+              const prevIds = new Set(get().members.map((m) => m.id));
+              const next = data as Profile[];
+              const joined = get().membersReady ? next.filter((m) => !prevIds.has(m.id)) : [];
+              set({ members: next });
+              joined.forEach((m) => {
+                supabase.auth.getUser().then(({ data: auth }) => {
+                  if (m.id === auth.user?.id) return;
+                  set({ lastJoined: { name: m.display_name, at: Date.now() } });
+                  playChime('success');
+                  showSystemNotification('New family member', `${m.display_name} joined ${get().family?.name ?? 'your family'}`);
+                });
+              });
             });
         }
       )
@@ -534,7 +564,8 @@ export const useFamilyStore = create<FamilyState>((set, get) => ({
   },
 
   promoteToAdmin: async (targetUserId: string) => {
-    const { error } = await supabase.from('profiles').update({ role: 'admin' }).eq('id', targetUserId);
+    const { error } = await supabase.rpc('set_member_role', { p_member_id: targetUserId, p_role: 'admin' });
+    if (error) set({ error: error.message });
     if (!error) {
       set((state) => ({
         members: state.members.map((m) => (m.id === targetUserId ? { ...m, role: 'admin' } : m)),
@@ -545,7 +576,8 @@ export const useFamilyStore = create<FamilyState>((set, get) => ({
   },
 
   demoteToMember: async (targetUserId: string) => {
-    const { error } = await supabase.from('profiles').update({ role: 'member' }).eq('id', targetUserId);
+    const { error } = await supabase.rpc('set_member_role', { p_member_id: targetUserId, p_role: 'member' });
+    if (error) set({ error: error.message });
     if (!error) {
       set((state) => ({
         members: state.members.map((m) => (m.id === targetUserId ? { ...m, role: 'member' } : m)),
@@ -556,7 +588,8 @@ export const useFamilyStore = create<FamilyState>((set, get) => ({
   },
 
   removeMember: async (targetUserId: string) => {
-    const { error } = await supabase.from('profiles').update({ family_id: null, role: 'member' }).eq('id', targetUserId);
+    const { error } = await supabase.rpc('remove_family_member', { p_member_id: targetUserId });
+    if (error) set({ error: error.message });
     if (!error) {
       set((state) => ({
         members: state.members.filter((m) => m.id !== targetUserId),

@@ -5,14 +5,18 @@ import * as Speech from 'expo-speech';
 import { colors, typography, radius, spacing } from '@/lib/theme';
 import { useAuthStore } from '@/lib/auth-store';
 import { useFamilyStore } from '@/lib/family-store';
-import { stopMotorSession } from '@/lib/motor-utils';
-import { notifyRingReceived, notifySosAlert, requestNotificationPermissions, stopContinuousAlarm } from '@/lib/sound-notifications';
+import { useAppMode } from '@/lib/mode-store';
+import { useInvitationStore } from '@/lib/invitations';
+import { notifyRingReceived, notifySosAlert, requestNotificationPermissions } from '@/lib/sound-notifications';
 import { Button } from '@/components/Button';
-import { Home, CheckSquare, MessageCircle, Users, BellRing, AlertTriangle, Droplets, User } from 'lucide-react-native';
+import { Home, CheckSquare, MessageCircle, Users, BellRing, User, Wallet } from 'lucide-react-native';
 
 export default function TabLayout() {
   const { user, profile } = useAuthStore();
-  const { subscribe, incomingRing, clearIncomingRing, recentSos, members, family, activeMotorSession, motorAlarmActive, silenceMotorAlarm } = useFamilyStore();
+  const { subscribe, unsubscribe, incomingRing, clearIncomingRing, recentSos, members, family } = useFamilyStore();
+  const { received: pendingInvites, load: loadInvites, subscribe: subscribeInvites } = useInvitationStore();
+  const [mode] = useAppMode(!!family);
+  const familyMode = mode === 'family';
   const [activeRingModal, setActiveRingModal] = useState(false);
   const [ringSenderName, setRingSenderName] = useState<string>('A family member');
 
@@ -24,8 +28,20 @@ export default function TabLayout() {
   useEffect(() => {
     if (profile?.family_id) {
       subscribe(profile.family_id);
+    } else if (profile && !profile.family_id && family) {
+      // Left or was removed from the family: drop cached family data
+      unsubscribe();
     }
   }, [profile?.family_id, subscribe]);
+
+  // Invitations: addressed to me, or sent from my family. Live updates + notification.
+  const myEmail = user?.email ?? profile?.email ?? null;
+  const familyId = profile?.family_id ?? null;
+  useEffect(() => {
+    if (!user) return;
+    loadInvites(myEmail, familyId);
+    return subscribeInvites(myEmail, familyId);
+  }, [user?.id, myEmail, familyId, loadInvites, subscribeInvites]);
 
   // Handle incoming ring alert globally across all tab screens
   useEffect(() => {
@@ -61,13 +77,6 @@ export default function TabLayout() {
     }
   };
 
-  const handleSilenceMotorAlarm = async () => {
-    silenceMotorAlarm();
-    if (activeMotorSession && family) {
-      await stopMotorSession(activeMotorSession.id, family.id, profile?.display_name);
-    }
-  };
-
   return (
     <>
       <Tabs
@@ -84,7 +93,7 @@ export default function TabLayout() {
             paddingTop: 10,
           },
           tabBarLabelStyle: {
-            fontSize: 11,
+            fontSize: 10,
             fontFamily: typography.fontFamilyMedium,
             marginTop: 2,
           },
@@ -100,6 +109,15 @@ export default function TabLayout() {
           }}
         />
         <Tabs.Screen
+          name="expenses"
+          options={{
+            title: 'Expenses',
+            tabBarIcon: ({ size, color }) => (
+              <Wallet size={size} color={color} strokeWidth={2} />
+            ),
+          }}
+        />
+        <Tabs.Screen
           name="tasks"
           options={{
             title: 'Tasks',
@@ -111,7 +129,8 @@ export default function TabLayout() {
         <Tabs.Screen
           name="messages"
           options={{
-            title: 'Messages',
+            title: 'Chat',
+            href: family && familyMode ? undefined : null,
             tabBarIcon: ({ size, color }) => (
               <MessageCircle size={size} color={color} strokeWidth={2} />
             ),
@@ -121,6 +140,8 @@ export default function TabLayout() {
           name="members"
           options={{
             title: 'Family',
+            href: !family || familyMode ? undefined : null,
+            tabBarBadge: pendingInvites.length > 0 ? pendingInvites.length : undefined,
             tabBarIcon: ({ size, color }) => (
               <Users size={size} color={color} strokeWidth={2} />
             ),
@@ -153,27 +174,6 @@ export default function TabLayout() {
         </View>
       </Modal>
 
-      {/* Global Motor Alarm Alert Modal */}
-      <Modal visible={motorAlarmActive} transparent animationType="slide" onRequestClose={handleSilenceMotorAlarm}>
-        <View style={styles.modalOverlay}>
-          <View style={styles.alarmModalCard}>
-            <View style={styles.alarmIconWrap}>
-              <Droplets size={52} color={colors.neutral[0]} strokeWidth={2.5} />
-            </View>
-            <Text style={styles.alarmModalTitle}>⚠️ MOTOR ALARM EXPIRED!</Text>
-            <Text style={styles.alarmModalBody}>
-              Water tank motor timer completed. Turn off the machine now to prevent overflow!
-            </Text>
-            <Button
-              label="Turn Off Machine & Silence Alarm"
-              onPress={handleSilenceMotorAlarm}
-              variant="danger"
-              fullWidth
-              size="lg"
-            />
-          </View>
-        </View>
-      </Modal>
     </>
   );
 }
@@ -224,43 +224,5 @@ const styles = StyleSheet.create({
   ringSenderBold: {
     fontFamily: typography.fontFamilyBold,
     color: colors.secondary[700],
-  },
-  alarmModalCard: {
-    backgroundColor: colors.neutral[0],
-    borderRadius: radius.xl,
-    padding: spacing.xl,
-    alignItems: 'center',
-    width: '100%',
-    borderColor: colors.error[500],
-    borderWidth: 2,
-    shadowColor: colors.error[600],
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.3,
-    shadowRadius: 20,
-    elevation: 12,
-  },
-  alarmIconWrap: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
-    backgroundColor: colors.error[600],
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: spacing.lg,
-  },
-  alarmModalTitle: {
-    fontSize: 22,
-    fontFamily: typography.fontFamilyBold,
-    color: colors.error[700],
-    marginBottom: spacing.xs,
-    textAlign: 'center',
-  },
-  alarmModalBody: {
-    fontSize: 16,
-    fontFamily: typography.fontFamilyRegular,
-    color: colors.neutral[700],
-    textAlign: 'center',
-    marginBottom: spacing.xl,
-    lineHeight: 24,
   },
 });

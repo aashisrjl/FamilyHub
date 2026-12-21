@@ -12,7 +12,8 @@ import {
   Alert,
   Linking,
 } from 'react-native';
-import { Stack, useRouter } from 'expo-router';
+import { Stack, useRouter, useFocusEffect } from 'expo-router';
+import { useExpenseStore, formatMoney, monthRange, sumAmounts } from '@/lib/expenses';
 import { useAuthStore } from '@/lib/auth-store';
 import { useFamilyStore } from '@/lib/family-store';
 import { supabase } from '@/lib/supabase';
@@ -21,6 +22,9 @@ import { Avatar } from '@/components/Avatar';
 import { Button } from '@/components/Button';
 import { ModalBase } from '@/components/ModalBase';
 import { EmptyState } from '@/components/States';
+import { FamilySetup } from '@/components/FamilySetup';
+import { InviteMembers } from '@/components/InviteMembers';
+import { IncomingInvites } from '@/components/IncomingInvites';
 import type { MemberStatus } from '@/lib/types';
 import {
   Bell,
@@ -45,6 +49,9 @@ import {
   MoreVertical,
   Mail,
   MessageSquare,
+  Wallet,
+  ListChecks,
+  ChevronRight,
 } from 'lucide-react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -67,8 +74,31 @@ export default function MembersScreen() {
     promoteToAdmin,
     demoteToMember,
     removeMember,
+    leaveFamily,
   } = useFamilyStore();
+  const { expenses, load: loadExpenses } = useExpenseStore();
+  const [familyPending, setFamilyPending] = useState(0);
   const [ringing, setRinging] = useState(false);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!user || !family) return;
+      loadExpenses(user.id, family.id, new Date());
+      supabase
+        .from('tasks')
+        .select('id', { count: 'exact', head: true })
+        .eq('family_id', family.id)
+        .eq('completed', false)
+        .then(({ count }) => setFamilyPending(count ?? 0));
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [user?.id, family?.id])
+  );
+
+  const { start: mStart, end: mEnd } = monthRange(new Date());
+  const familySpent = sumAmounts(
+    expenses.filter((e) => e.family_id && e.family_id === family?.id && e.spent_on >= mStart && e.spent_on <= mEnd)
+  );
+  const onlineCount = members.filter((m) => m.status === 'online').length;
   const [codeCopied, setCodeCopied] = useState(false);
 
   useEffect(() => {
@@ -119,17 +149,25 @@ export default function MembersScreen() {
 
   const isAmAdmin = profile?.role === 'admin' || family?.created_by === user?.id;
 
+  const showRoleError = (fallback: string) => {
+    const msg = useFamilyStore.getState().error ?? fallback;
+    if (Platform.OS === 'web') window.alert(msg);
+    else Alert.alert('Not changed', msg);
+  };
+
   const handlePromoteAdmin = async (targetId: string) => {
-    await promoteToAdmin(targetId);
+    const ok = await promoteToAdmin(targetId);
     setShowAdminModal(false);
+    if (!ok) return showRoleError('Could not make this member an admin.');
     if (Platform.OS !== 'web') {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
   };
 
   const handleDemoteMember = async (targetId: string) => {
-    await demoteToMember(targetId);
+    const ok = await demoteToMember(targetId);
     setShowAdminModal(false);
+    if (!ok) return showRoleError('Could not change this admin to a member.');
     if (Platform.OS !== 'web') {
       Haptics.selectionAsync();
     }
@@ -137,8 +175,11 @@ export default function MembersScreen() {
 
   const handleRemoveMember = async (targetId: string, name: string) => {
     if (Platform.OS === 'web') {
-      await removeMember(targetId);
+      // eslint-disable-next-line no-alert
+      if (typeof window !== 'undefined' && !window.confirm(`Remove ${name} from your family?`)) return;
+      const ok = await removeMember(targetId);
       setShowAdminModal(false);
+      if (!ok) showRoleError('Could not remove this member.');
     } else {
       Alert.alert('Remove Member', `Are you sure you want to remove ${name} from your family?`, [
         { text: 'Cancel', style: 'cancel' },
@@ -146,8 +187,9 @@ export default function MembersScreen() {
           text: 'Remove',
           style: 'destructive',
           onPress: async () => {
-            await removeMember(targetId);
+            const ok = await removeMember(targetId);
             setShowAdminModal(false);
+            if (!ok) return showRoleError('Could not remove this member.');
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
           },
         },
@@ -156,6 +198,28 @@ export default function MembersScreen() {
   };
 
   const otherMembers = members.filter((m) => m.id !== user?.id);
+
+  const handleLeaveFamily = () => {
+    const run = async () => {
+      const { error } = await leaveFamily();
+      if (error) {
+        if (Platform.OS === 'web') window.alert(error);
+        else Alert.alert('Could not leave', error);
+        return;
+      }
+      await refreshProfile();
+    };
+    const msg = `You'll stop seeing ${family?.name ?? 'this family'}'s expenses, tasks and chat. Your personal data stays. You can rejoin with the code.`;
+    if (Platform.OS === 'web') {
+      // eslint-disable-next-line no-alert
+      if (typeof window !== 'undefined' && window.confirm(`Leave family?\n\n${msg}`)) run();
+    } else {
+      Alert.alert('Leave family?', msg, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Leave', style: 'destructive', onPress: run },
+      ]);
+    }
+  };
 
   const renderMember = ({ item }: { item: typeof members[0] }) => {
     const idx = colorIndexFor(item.id);
@@ -253,6 +317,15 @@ export default function MembersScreen() {
   };
 
   const currentStatus = profile?.status ?? 'online';
+
+  if (!family) {
+    return (
+      <View style={styles.container}>
+        <Stack.Screen options={{ headerShown: false }} />
+        <FamilySetup />
+      </View>
+    );
+  }
   const currentSc = statusColors[currentStatus];
 
   return (
@@ -268,6 +341,44 @@ export default function MembersScreen() {
             <View style={styles.header}>
               <Text style={styles.screenTitle}>Family</Text>
             </View>
+
+            <IncomingInvites />
+
+            {/* Family overview */}
+            {family && (
+              <View style={styles.overviewCard}>
+                <Text style={styles.overviewTitle}>{family.name}</Text>
+                <Text style={styles.overviewSub}>
+                  {members.length} members · {onlineCount} online
+                </Text>
+                <View style={styles.overviewRow}>
+                  <TouchableOpacity style={styles.overviewTile} onPress={() => router.push('/(tabs)/expenses')}>
+                    <Wallet size={18} color={colors.secondary[600]} strokeWidth={2.2} />
+                    <Text style={styles.overviewValue} numberOfLines={1}>{formatMoney(familySpent, { compact: true })}</Text>
+                    <View style={styles.overviewLinkRow}>
+                      <Text style={styles.overviewLabel} numberOfLines={1}>Spent this month</Text>
+                      <ChevronRight size={12} color={colors.neutral[400]} strokeWidth={2.4} />
+                    </View>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.overviewTile} onPress={() => router.push('/(tabs)/tasks')}>
+                    <ListChecks size={18} color={colors.accent[600]} strokeWidth={2.2} />
+                    <Text style={styles.overviewValue} numberOfLines={1}>{familyPending}</Text>
+                    <View style={styles.overviewLinkRow}>
+                      <Text style={styles.overviewLabel} numberOfLines={1}>Tasks to do</Text>
+                      <ChevronRight size={12} color={colors.neutral[400]} strokeWidth={2.4} />
+                    </View>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={styles.overviewTile} onPress={() => router.push('/(tabs)/messages')}>
+                    <MessageSquare size={18} color={colors.primary[600]} strokeWidth={2.2} />
+                    <Text style={styles.overviewValue} numberOfLines={1}>Chat</Text>
+                    <View style={styles.overviewLinkRow}>
+                      <Text style={styles.overviewLabel} numberOfLines={1}>Family group</Text>
+                      <ChevronRight size={12} color={colors.neutral[400]} strokeWidth={2.4} />
+                    </View>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
 
             {/* Family Code Card */}
             {family && (
@@ -320,9 +431,18 @@ export default function MembersScreen() {
               </TouchableOpacity>
             )}
 
+            {/* Invite by email */}
+            <InviteMembers />
+
             {/* Family Members Section */}
             <Text style={styles.sectionTitle}>Family Members ({members.length})</Text>
           </View>
+        }
+        ListFooterComponent={
+          <TouchableOpacity style={styles.leaveBtn} onPress={handleLeaveFamily} activeOpacity={0.8}>
+            <LogOut size={16} color={colors.error[600]} strokeWidth={2.2} />
+            <Text style={styles.leaveText}>Leave family</Text>
+          </TouchableOpacity>
         }
         ListEmptyComponent={
           membersReady ? (
@@ -486,6 +606,43 @@ export default function MembersScreen() {
 }
 
 const styles = StyleSheet.create({
+  leaveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: spacing.lg,
+    paddingVertical: spacing.md,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.error[100],
+    backgroundColor: colors.neutral[0],
+  },
+  leaveText: { fontSize: 15, fontFamily: typography.fontFamilyBold, color: colors.error[600] },
+  overviewCard: {
+    backgroundColor: colors.neutral[0],
+    borderRadius: radius.lg,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+    shadowColor: colors.neutral[900],
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 8,
+    elevation: 1,
+  },
+  overviewTitle: { fontSize: 18, fontFamily: typography.fontFamilyBold, color: colors.neutral[900] },
+  overviewSub: { fontSize: 13, fontFamily: typography.fontFamilyRegular, color: colors.neutral[500], marginTop: 2 },
+  overviewRow: { flexDirection: 'row', gap: spacing.sm, marginTop: spacing.md },
+  overviewTile: {
+    flex: 1,
+    backgroundColor: colors.neutral[50],
+    borderRadius: radius.md,
+    padding: spacing.sm + 4,
+    gap: 4,
+  },
+  overviewValue: { fontSize: 16, fontFamily: typography.fontFamilyBold, color: colors.neutral[900] },
+  overviewLinkRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  overviewLabel: { fontSize: 11, fontFamily: typography.fontFamilyMedium, color: colors.neutral[500], flexShrink: 1 },
   container: {
     flex: 1,
     backgroundColor: colors.neutral[50],

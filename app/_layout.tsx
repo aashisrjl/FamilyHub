@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Stack, useRouter, SplashScreen } from 'expo-router';
+import { Stack, useRouter, useSegments, SplashScreen } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
 import {
@@ -15,7 +15,8 @@ SplashScreen.preventAutoHideAsync();
 export default function RootLayout() {
   useFrameworkReady();
   const router = useRouter();
-  const { init, session, profile, loading } = useAuthStore();
+  const segments = useSegments();
+  const { init, session, loading } = useAuthStore();
 
   const [fontsLoaded, fontError] = useFonts({
     'Inter-Regular': Inter_400Regular,
@@ -33,17 +34,14 @@ export default function RootLayout() {
     }
   }, [fontsLoaded, fontError]);
 
+  // A family is optional: signed-in users always land in the app and can
+  // create or join a family later from the Family tab.
+  const onAuthScreen = segments[0] === 'auth';
   useEffect(() => {
-    if (!loading && fontsLoaded) {
-      if (!session) {
-        router.replace('/auth');
-      } else if (session && !profile?.family_id) {
-        router.replace('/onboarding');
-      } else if (session && profile?.family_id) {
-        router.replace('/(tabs)');
-      }
-    }
-  }, [session, profile, loading, fontsLoaded, router]);
+    if (loading || !fontsLoaded) return;
+    if (!session && !onAuthScreen) router.replace('/auth');
+    else if (session && onAuthScreen) router.replace('/(tabs)');
+  }, [session, loading, fontsLoaded, onAuthScreen, router]);
 
   if (!fontsLoaded && !fontError) {
     return null;
@@ -53,7 +51,6 @@ export default function RootLayout() {
     <>
       <Stack screenOptions={{ headerShown: false }}>
         <Stack.Screen name="auth" />
-        <Stack.Screen name="onboarding" />
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="+not-found" />
       </Stack>
