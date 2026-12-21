@@ -39,8 +39,11 @@ export default function RootLayout() {
   // A family is optional: signed-in users always land in the app and can
   // create or join a family later from the Family tab.
   const onAuthScreen = segments[0] === 'auth';
+  // The Google sign-in return page finishes signing in by itself.
+  const onOAuthReturn = segments[0] === 'oauth-callback';
   useEffect(() => {
     if (loading || !fontsLoaded) return;
+    if (onOAuthReturn) return;
     if (!session && !onAuthScreen) router.replace('/auth');
     else if (session && onAuthScreen) router.replace('/(tabs)');
   }, [session, loading, fontsLoaded, onAuthScreen, router]);
@@ -54,6 +57,7 @@ export default function RootLayout() {
       <Stack screenOptions={{ headerShown: false }}>
         <Stack.Screen name="auth" />
         <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="oauth-callback" />
         <Stack.Screen name="timer" options={{ animation: 'slide_from_bottom' }} />
         <Stack.Screen name="+not-found" />
       </Stack>

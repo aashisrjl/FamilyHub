@@ -12,7 +12,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
-import * as AuthSession from 'expo-auth-session';
+import { NATIVE_OAUTH_REDIRECT, completeOAuthFromUrl } from '@/lib/oauth';
 import { useAuthStore } from '@/lib/auth-store';
 import { supabase } from '@/lib/supabase';
 import { colors, typography, radius, spacing } from '@/lib/theme';
@@ -81,50 +81,31 @@ export default function AuthScreen() {
         return;
       }
 
-      // Native (Expo Go / Standalone)
-      const redirectUrl = AuthSession.makeRedirectUri({
-        scheme: 'familyhub',
-        path: 'auth/callback',
-      });
-
+      // Phone app: open Google in an in-app browser, come back to familyhub://oauth-callback
       const { data, error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
-          redirectTo: redirectUrl,
+          redirectTo: NATIVE_OAUTH_REDIRECT,
           skipBrowserRedirect: true,
         },
       });
 
       if (error) {
         setLocalError(error.message);
-        setGoogleLoading(false);
         return;
       }
 
       if (data?.url) {
-        const result = await WebBrowser.openAuthSessionAsync(data.url, redirectUrl);
-
+        const result = await WebBrowser.openAuthSessionAsync(data.url, NATIVE_OAUTH_REDIRECT);
         if (result.type === 'success' && result.url) {
-          const hashIndex = result.url.indexOf('#');
-          const queryIndex = result.url.indexOf('?');
-          const fragmentString =
-            hashIndex !== -1
-              ? result.url.substring(hashIndex + 1)
-              : queryIndex !== -1
-              ? result.url.substring(queryIndex + 1)
-              : '';
-
-          const params = new URLSearchParams(fragmentString);
-          const accessToken = params.get('access_token');
-          const refreshToken = params.get('refresh_token');
-
-          if (accessToken && refreshToken) {
-            const { error: sessionErr } = await supabase.auth.setSession({
-              access_token: accessToken,
-              refresh_token: refreshToken,
-            });
-            if (sessionErr) setLocalError(sessionErr.message);
+          if (!result.url.startsWith('familyhub://')) {
+            setLocalError(
+              'Google sent you back to the website. Add familyhub://** to Supabase → Authentication → URL Configuration → Redirect URLs.'
+            );
+            return;
           }
+          const done = await completeOAuthFromUrl(result.url);
+          if (!done.ok && done.error) setLocalError(done.error);
         }
       }
     } catch (err: any) {
