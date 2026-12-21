@@ -1,771 +1,823 @@
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
 import {
-  StyleSheet,
-  View,
-  Text,
-  TouchableOpacity,
+  ActivityIndicator,
+  Alert,
   FlatList,
-  TextInput,
-  KeyboardAvoidingView,
-  Platform,
   Image,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from 'react-native';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
+import * as ImagePicker from 'expo-image-picker';
+import * as Haptics from 'expo-haptics';
+import { Camera, Image as ImageIcon, Mic, Pause, Play, RotateCw, Send, Trash2, Users, X } from 'lucide-react-native';
 import { useAuthStore } from '@/lib/auth-store';
 import { useFamilyStore } from '@/lib/family-store';
 import { supabase } from '@/lib/supabase';
-import { colors, typography, radius, spacing } from '@/lib/theme';
-import { formatTime, formatDuration } from '@/lib/helpers';
+import { colors, radius, spacing, typography } from '@/lib/theme';
+import { formatDuration, formatTime } from '@/lib/helpers';
 import { Avatar } from '@/components/Avatar';
-import { EmptyState, LoadingState } from '@/components/States';
-import { useVoiceRecorder, useAudioPlayer } from '@/lib/audio-utils';
-import type { Message } from '@/lib/types';
-import { notifyNewMessage } from '@/lib/sound-notifications';
-import * as ImagePicker from 'expo-image-picker';
-import * as DocumentPicker from 'expo-document-picker';
+import { useAudioPlayer, useVoiceRecorder } from '@/lib/audio-utils';
 import {
-  Send,
-  Mic,
-  MicOff,
-  Image as ImageIcon,
-  FileText,
-  Play,
-  Pause,
-  Radio,
-  MessageCircle,
-  X,
-  Trash2,
-} from 'lucide-react-native';
-import * as Haptics from 'expo-haptics';
+  cachedMediaUrl,
+  convoKeyFor,
+  deleteChatMedia,
+  getMediaUrl,
+  messagePreview,
+  newId,
+  uploadChatMedia,
+  useChatStore,
+  type ConvoKey,
+} from '@/lib/chat';
+import { notifyFamily } from '@/lib/push-notifications';
+import type { Message } from '@/lib/types';
 
-type ChatFilter = 'broadcast' | 'direct';
+type Status = 'sending' | 'failed';
+type ChatMessage = Message & {
+  _status?: Status;
+  /** Local file for a photo/voice note that's still uploading (or failed). */
+  _localUri?: string;
+  _mime?: string;
+};
+
+const PAGE = 50;
+/** Conversations stay cached while the app is open, so switching is instant. */
+const convoCache = new Map<ConvoKey, { items: ChatMessage[]; hasMore: boolean }>();
+let cacheScope = '';
+
+const sameDay = (a: string, b: string) => new Date(a).toDateString() === new Date(b).toDateString();
+function dayLabel(iso: string) {
+  const d = new Date(iso);
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return 'Today';
+  if (d.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+}
 
 export default function MessagesScreen() {
   const params = useLocalSearchParams<{ directMemberId?: string }>();
   const { user, profile } = useAuthStore();
-  const { family, members, subscribe } = useFamilyStore();
-  const [filter, setFilter] = useState<ChatFilter>('broadcast');
-  const [directMemberId, setDirectMemberId] = useState<string | null>(null);
+  const { family, members } = useFamilyStore();
+  const { unread, setActive } = useChatStore();
 
-  useEffect(() => {
-    if (params.directMemberId) {
-      setFilter('direct');
-      setDirectMemberId(params.directMemberId);
-    }
-  }, [params.directMemberId]);
-  const [messages, setMessages] = useState<Message[]>([]);
+  const [convo, setConvo] = useState<ConvoKey>('family');
+  const [items, setItems] = useState<ChatMessage[]>([]);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [inputText, setInputText] = useState('');
-  const [showMemberPicker, setShowMemberPicker] = useState(false);
-  const [previewImage, setPreviewImage] = useState<string | null>(null);
-  const flatListRef = useRef<FlatList>(null);
-  // Track which chats have been loaded at least once (no spinner on re-visit)
-  const hasLoadedRef = useRef<Record<string, boolean>>({});
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [input, setInput] = useState('');
+  const [preview, setPreview] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const recorder = useVoiceRecorder();
   const player = useAudioPlayer();
+  const convoRef = useRef(convo);
+  convoRef.current = convo;
+
+  const myId = user?.id ?? '';
+  // Cache belongs to one user in one family.
+  const scope = `${myId}:${family?.id ?? ''}`;
+  if (cacheScope !== scope) {
+    convoCache.clear();
+    cacheScope = scope;
+  }
+  const others = useMemo(() => members.filter((m) => m.id !== myId), [members, myId]);
+  const memberIndex = useCallback((id: string) => Math.max(0, members.findIndex((m) => m.id === id)), [members]);
+  const nameOf = useCallback(
+    (id: string) => (id === myId ? 'You' : members.find((m) => m.id === id)?.display_name ?? 'Family member'),
+    [members, myId]
+  );
+  const partner = convo === 'family' ? null : members.find((m) => m.id === convo) ?? null;
 
   useEffect(() => {
-    if (family) subscribe(family.id);
-  }, [family?.id]);
+    if (params.directMemberId) setConvo(params.directMemberId);
+  }, [params.directMemberId]);
 
-  const otherMembers = members.filter((m) => m.id !== user?.id);
+  // Tell the unread tracker which conversation is on screen.
+  useFocusEffect(
+    useCallback(() => {
+      setActive(convo);
+      return () => setActive(null);
+    }, [convo, setActive])
+  );
 
-  // Determine recipient for direct chat
-  const recipientId = filter === 'direct' ? directMemberId : null;
-  const recipientProfile = members.find((m) => m.id === recipientId);
+  const belongs = useCallback(
+    (m: Pick<Message, 'sender_id' | 'recipient_id'>, key: ConvoKey) => convoKeyFor(m, myId) === key,
+    [myId]
+  );
 
-  const loadMessages = useCallback(async (background = false) => {
-    if (!family || !user) return;
-    const cacheKey = `${filter}-${recipientId ?? 'all'}`;
-    const isFirstLoad = !hasLoadedRef.current?.[cacheKey];
-    if (isFirstLoad && !background) setLoading(true);
-    let query = supabase
-      .from('messages')
-      .select('*')
-      .eq('family_id', family.id)
-      .order('created_at', { ascending: true })
-      .limit(200);
-
-    if (filter === 'broadcast') {
-      query = query.is('recipient_id', null);
-    } else if (recipientId) {
-      query = query.or(`and(sender_id.eq.${user.id},recipient_id.eq.${recipientId}),and(sender_id.eq.${recipientId},recipient_id.eq.${user.id})`);
-    } else {
-      // No direct member selected yet
-      setMessages([]);
-      setLoading(false);
-      return;
+  const commit = useCallback((key: ConvoKey, next: ChatMessage[], more?: boolean) => {
+    const prev = convoCache.get(key);
+    convoCache.set(key, { items: next, hasMore: more ?? prev?.hasMore ?? false });
+    if (convoRef.current === key) {
+      setItems(next);
+      if (more !== undefined) setHasMore(more);
     }
+  }, []);
 
-    const { data } = await query;
-    setMessages((data as Message[]) ?? []);
-    hasLoadedRef.current[cacheKey] = true;
-    setLoading(false);
-    setTimeout(() => flatListRef.current?.scrollToEnd({ animated: false }), 100);
-  }, [family, user, filter, recipientId]);
+  const query = useCallback(
+    (key: ConvoKey) => {
+      let q = supabase
+        .from('messages')
+        .select('id, family_id, sender_id, recipient_id, text, media_url, media_type, duration_seconds, created_at')
+        .eq('family_id', family!.id)
+        .order('created_at', { ascending: false })
+        .limit(PAGE);
+      q =
+        key === 'family'
+          ? q.is('recipient_id', null)
+          : q.or(`and(sender_id.eq.${myId},recipient_id.eq.${key}),and(sender_id.eq.${key},recipient_id.eq.${myId})`);
+      return q;
+    },
+    [family, myId]
+  );
 
+  // Load (newest first) whenever the conversation changes; show cache instantly.
   useEffect(() => {
-    loadMessages();
-  }, [loadMessages]);
+    if (!family || !myId) return;
+    const key = convo;
+    const cached = convoCache.get(key);
+    setItems(cached?.items ?? []);
+    setHasMore(cached?.hasMore ?? false);
+    setLoading(!cached);
+    let cancelled = false;
+    query(key).then(({ data }) => {
+      if (cancelled) return;
+      const fresh = (data as Message[]) ?? [];
+      const local = (convoCache.get(key)?.items ?? []).filter((m) => m._status);
+      const ids = new Set(fresh.map((m) => m.id));
+      commit(key, [...local.filter((m) => !ids.has(m.id)), ...fresh], fresh.length === PAGE);
+      setLoading(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [convo, family?.id, myId, query, commit]);
 
-  // Keep a stable ref to the latest loadMessages so the realtime channel
-  // doesn't need to be recreated whenever the callback identity changes.
-  const loadMessagesRef = useRef(loadMessages);
-  useEffect(() => {
-    loadMessagesRef.current = loadMessages;
-  });
+  const loadOlder = async () => {
+    if (!family || !hasMore || loadingOlder || items.length === 0) return;
+    const key = convo;
+    setLoadingOlder(true);
+    const oldest = items[items.length - 1].created_at;
+    const { data } = await query(key).lt('created_at', oldest);
+    const older = (data as Message[]) ?? [];
+    const current = convoCache.get(key)?.items ?? items;
+    commit(key, [...current, ...older], older.length === PAGE);
+    setLoadingOlder(false);
+  };
 
-  // Realtime
+  // Live updates for every conversation in this family.
   useEffect(() => {
-    if (!family) return;
+    if (!family || !myId) return;
     const channel = supabase
-      .channel(`messages-${family.id}-${filter}-${recipientId ?? 'all'}`)
+      .channel(`chat-${family.id}-${myId}`)
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'messages', filter: `family_id=eq.${family.id}` },
         (payload) => {
-          if (payload.new && payload.new.sender_id !== user?.id) {
-            const sender = members.find((m) => m.id === payload.new.sender_id);
-            notifyNewMessage(sender?.display_name ?? 'Family Member', payload.new.text);
-          }
-          loadMessagesRef.current(true);
+          const m = payload.new as Message;
+          if (m.recipient_id && m.recipient_id !== myId && m.sender_id !== myId) return;
+          const key = convoKeyFor(m, myId);
+          const cached = convoCache.get(key);
+          if (!cached) return; // loaded fresh when opened
+          const exists = cached.items.some((x) => x.id === m.id);
+          const next = exists
+            ? cached.items.map((x) => (x.id === m.id ? { ...m, _localUri: x._localUri } : x))
+            : [m, ...cached.items];
+          commit(key, next);
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'messages', filter: `family_id=eq.${family.id}` },
+        (payload) => {
+          const id = (payload.old as { id?: string })?.id;
+          if (!id) return;
+          convoCache.forEach((v, key) => {
+            if (v.items.some((x) => x.id === id)) commit(key, v.items.filter((x) => x.id !== id));
+          });
         }
       )
       .subscribe();
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [family?.id, filter, recipientId, user?.id, members]);
+  }, [family?.id, myId, commit]);
 
-  const getSenderName = (id: string) => {
-    if (id === user?.id) return 'You';
-    return members.find((m) => m.id === id)?.display_name ?? 'Unknown';
+  // ---------- Sending ----------
+
+  const patch = (key: ConvoKey, id: string, change: Partial<ChatMessage>) => {
+    const cur = convoCache.get(key)?.items ?? [];
+    commit(key, cur.map((m) => (m.id === id ? { ...m, ...change } : m)));
   };
 
-  const colorIndexFor = (id: string) => members.findIndex((m) => m.id === id);
+  const pushAlert = (key: ConvoKey, m: Pick<Message, 'text' | 'media_type'>) => {
+    const me = profile?.display_name ?? 'Family member';
+    notifyFamily({
+      title: key === 'family' ? `${me} · ${family?.name ?? 'Family'}` : me,
+      body: messagePreview(m),
+      kind: 'message',
+      targetIds: key === 'family' ? undefined : [key],
+      data: { type: 'message', convo: key === 'family' ? 'family' : myId },
+    });
+  };
 
-  const handleSendText = async () => {
-    if (!inputText.trim() || !family || !user) return;
-    const text = inputText.trim();
-    setInputText('');
+  /** Uploads media if needed, then inserts the row. Safe to call again to retry. */
+  const deliver = async (key: ConvoKey, msg: ChatMessage) => {
+    if (!family) return;
+    patch(key, msg.id, { _status: 'sending' });
+    try {
+      let mediaPath = msg.media_url;
+      if (msg._localUri && !mediaPath && msg.media_type) {
+        mediaPath = await uploadChatMedia(
+          family.id,
+          msg._localUri,
+          msg.media_type === 'image' ? 'image' : 'audio',
+          msg._mime ?? (msg.media_type === 'image' ? 'image/jpeg' : 'audio/mp4')
+        );
+        patch(key, msg.id, { media_url: mediaPath });
+      }
+      const { error } = await supabase.from('messages').insert({
+        id: msg.id,
+        family_id: family.id,
+        sender_id: myId,
+        recipient_id: key === 'family' ? null : key,
+        text: msg.text,
+        media_url: mediaPath,
+        media_type: msg.media_type,
+        duration_seconds: msg.duration_seconds,
+      });
+      if (error && !/duplicate key/i.test(error.message)) throw new Error(error.message);
+      patch(key, msg.id, { _status: undefined });
+      pushAlert(key, msg);
+    } catch {
+      patch(key, msg.id, { _status: 'failed' });
+    }
+  };
 
-    // Optimistically show message immediately
-    const tempId = `temp-${Date.now()}`;
-    const tempMsg: Message = {
-      id: tempId,
+  const queue = (partial: Pick<ChatMessage, 'text' | 'media_type' | 'duration_seconds' | '_localUri' | '_mime'>) => {
+    if (!family || !myId) return;
+    const key = convo;
+    const msg: ChatMessage = {
+      id: newId(),
       family_id: family.id,
-      sender_id: user.id,
-      recipient_id: recipientId,
-      text,
+      sender_id: myId,
+      recipient_id: key === 'family' ? null : key,
       media_url: null,
-      media_type: null,
-      duration_seconds: null,
       created_at: new Date().toISOString(),
+      _status: 'sending',
+      ...partial,
     };
-    setMessages((prev) => [...prev, tempMsg]);
-    setTimeout(() => flatListRef.current?.scrollToEnd({ animated: true }), 50);
-
-    const { error } = await supabase.from('messages').insert({
-      family_id: family.id,
-      sender_id: user.id,
-      recipient_id: recipientId,
-      text,
-    });
-
-    if (error) {
-      setMessages((prev) => prev.filter((m) => m.id !== tempId));
-    } else {
-      loadMessages(true);
-    }
+    commit(key, [msg, ...(convoCache.get(key)?.items ?? [])]);
+    deliver(key, msg);
   };
 
-  const handleSendImage = async () => {
-    if (!family || !user) return;
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      quality: 0.7,
-    });
-    if (result.canceled || !result.assets?.[0]) return;
+  const sendText = () => {
+    const text = input.trim();
+    if (!text) return;
+    setInput('');
+    queue({ text, media_type: null, duration_seconds: null });
+  };
 
-    const asset = result.assets[0];
-    const filename = `images/${family.id}/${Date.now()}.jpg`;
-
+  const pickPhoto = async (source: 'camera' | 'library') => {
+    setNotice(null);
     try {
-      const file = {
-        uri: asset.uri,
-        type: 'image/jpeg',
-        name: filename,
-      } as unknown as File;
-
-      const { error: uploadError } = await supabase.storage
-        .from('family-media')
-        .upload(filename, file, { contentType: 'image/jpeg' });
-
-      if (uploadError) return;
-
-      await supabase.from('messages').insert({
-        family_id: family.id,
-        sender_id: user.id,
-        recipient_id: recipientId,
-        media_url: filename,
-        media_type: 'image',
-      });
-      loadMessages(true);
+      if (source === 'camera') {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (!perm.granted) {
+          setNotice('Allow camera access to take a photo.');
+          return;
+        }
+      }
+      const opts: ImagePicker.ImagePickerOptions = { mediaTypes: ['images'], quality: 0.6, exif: false };
+      const result =
+        source === 'camera' ? await ImagePicker.launchCameraAsync(opts) : await ImagePicker.launchImageLibraryAsync(opts);
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      queue({ text: null, media_type: 'image', duration_seconds: null, _localUri: asset.uri, _mime: asset.mimeType ?? 'image/jpeg' });
     } catch {
-      // silent
+      setNotice('Could not open photos.');
     }
   };
 
-  const handleSendFile = async () => {
-    if (!family || !user) return;
-    const result = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
-    if (result.canceled || !result.assets?.[0]) return;
-
-    const asset = result.assets[0];
-    const ext = asset.name?.split('.').pop() ?? 'file';
-    const filename = `files/${family.id}/${Date.now()}.${ext}`;
-
-    try {
-      const file = {
-        uri: asset.uri,
-        type: asset.mimeType ?? 'application/octet-stream',
-        name: filename,
-      } as unknown as File;
-
-      const { error: uploadError } = await supabase.storage
-        .from('family-media')
-        .upload(filename, file, { contentType: asset.mimeType ?? 'application/octet-stream' });
-
-      if (uploadError) return;
-
-      await supabase.from('messages').insert({
-        family_id: family.id,
-        sender_id: user.id,
-        recipient_id: recipientId,
-        media_url: filename,
-        media_type: 'file',
-        text: asset.name,
-      });
-      loadMessages(true);
-    } catch {
-      // silent
-    }
+  const startVoice = async () => {
+    setNotice(null);
+    const ok = await recorder.startRecording();
+    if (ok && Platform.OS !== 'web') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   };
 
-  const handleStartRecording = async () => {
-    const success = await recorder.startRecording();
-    if (success && Platform.OS !== 'web') {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    }
+  const sendVoice = async () => {
+    const rec = await recorder.stopRecording();
+    if (!rec) return;
+    queue({ text: null, media_type: 'audio', duration_seconds: rec.duration, _localUri: rec.uri, _mime: rec.mimeType });
   };
 
-  const handleStopAndSendRecording = async () => {
-    const result = await recorder.stopRecording();
-    if (!result || !family || !user) return;
-    const path = await recorder.uploadAudio(result.uri, family.id);
-    if (!path) return;
-    await supabase.from('messages').insert({
-      family_id: family.id,
-      sender_id: user.id,
-      recipient_id: recipientId,
-      media_url: path,
-      media_type: 'audio',
-      duration_seconds: result.duration,
-    });
-    loadMessages(true);
-  };
+  useEffect(() => {
+    if (recorder.error) setNotice(recorder.error);
+  }, [recorder.error]);
 
-  const handleCancelRecording = async () => {
-    await recorder.cancelRecording();
-  };
-
-  const handleDeleteMessage = async (msgId: string) => {
-    setMessages((prev) => prev.filter((m) => m.id !== msgId));
-    await supabase.from('messages').delete().eq('id', msgId);
-    loadMessages(true);
-  };
-
-  const handlePlayAudio = async (path: string, msgId: string) => {
-    if (player.playingId === msgId) {
-      await player.stop();
+  const removeMessage = (m: ChatMessage) => {
+    const go = async () => {
+      const key = convo;
+      commit(key, (convoCache.get(key)?.items ?? []).filter((x) => x.id !== m.id));
+      if (m._status === 'failed' && !m.media_url) return;
+      await supabase.from('messages').delete().eq('id', m.id);
+      if (m.media_url) deleteChatMedia(m.media_url);
+    };
+    if (Platform.OS === 'web') {
+      // eslint-disable-next-line no-alert
+      if (window.confirm('Delete this message for everyone?')) go();
     } else {
-      await player.playFromPath(path, msgId);
+      Alert.alert('Delete message?', 'It will be removed for everyone.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive', onPress: go },
+      ]);
     }
   };
 
-  const getMediaUrl = (path: string) => {
-    const { data } = supabase.storage.from('family-media').getPublicUrl(path);
-    return data.publicUrl;
-  };
+  // ---------- Render ----------
 
-  const renderMessage = ({ item }: { item: Message }) => {
-    const isMine = item.sender_id === user?.id;
-    const senderName = getSenderName(item.sender_id);
-    const idx = colorIndexFor(item.sender_id);
-
+  const renderItem = ({ item, index }: { item: ChatMessage; index: number }) => {
+    const older = items[index + 1];
+    const newer = items[index - 1];
+    const mine = item.sender_id === myId;
+    const showDay = !older || !sameDay(older.created_at, item.created_at);
+    const firstOfGroup = showDay || older?.sender_id !== item.sender_id;
+    const lastOfGroup = !newer || newer.sender_id !== item.sender_id || !sameDay(newer.created_at, item.created_at);
     return (
-      <View style={[styles.msgRow, isMine ? styles.msgRowMine : styles.msgRowOther]}>
-        {!isMine && filter === 'broadcast' && (
-          <Avatar name={senderName} size={32} colorIndex={idx} />
+      <View>
+        {showDay && (
+          <View style={styles.dayWrap}>
+            <Text style={styles.dayText}>{dayLabel(item.created_at)}</Text>
+          </View>
         )}
-        <View style={[styles.msgBubble, isMine ? styles.msgBubbleMine : styles.msgBubbleOther]}>
-          {!isMine && filter === 'broadcast' && (
-            <Text style={styles.senderName}>{senderName}</Text>
-          )}
-
-          {item.text && !item.media_type && (
-            <Text style={[styles.msgText, isMine && styles.msgTextMine]}>{item.text}</Text>
-          )}
-
-          {item.media_type === 'image' && item.media_url && (
-            <TouchableOpacity
-              onPress={() => setPreviewImage(getMediaUrl(item.media_url!))}
-              activeOpacity={0.9}
-            >
-              <Image
-                source={{ uri: getMediaUrl(item.media_url!) }}
-                style={styles.msgImage}
-                resizeMode="cover"
-              />
-            </TouchableOpacity>
-          )}
-
-          {item.media_type === 'audio' && item.media_url && (
-            <View style={styles.audioRow}>
-              <TouchableOpacity
-                onPress={() => handlePlayAudio(item.media_url!, item.id)}
-                style={styles.audioPlayBtn}
-              >
-                {player.playingId === item.id ? (
-                  <Pause size={20} color={colors.neutral[0]} strokeWidth={2} />
-                ) : (
-                  <Play size={20} color={colors.neutral[0]} strokeWidth={2} />
-                )}
-              </TouchableOpacity>
-              <View style={styles.audioWaveform}>
-                {Array.from({ length: 24 }).map((_, i) => {
-                  const filled = player.playingId === item.id
-                    ? (i / 24) * 100 < player.progress
-                    : false;
-                  return (
-                    <View
-                      key={i}
-                      style={[
-                        styles.waveformBar,
-                        {
-                          height: 8 + Math.sin(i * 1.5) * 8 + Math.random() * 6,
-                          backgroundColor: isMine
-                            ? (filled ? colors.neutral[0] : colors.neutral[0] + '80')
-                            : (filled ? colors.secondary[500] : colors.neutral[300]),
-                        },
-                      ]}
-                    />
-                  );
-                })}
-              </View>
-              <Text style={[styles.audioDuration, isMine && styles.msgTextMine]}>
-                {formatDuration(item.duration_seconds ?? 0)}
-              </Text>
-            </View>
-          )}
-
-          {item.media_type === 'file' && item.media_url && (
-            <View style={styles.fileRow}>
-              <FileText size={24} color={isMine ? colors.neutral[0] : colors.secondary[500]} strokeWidth={2} />
-              <Text style={[styles.fileName, isMine && styles.msgTextMine]} numberOfLines={1}>
-                {item.text ?? 'File'}
-              </Text>
-            </View>
-          )}
-
-          <Text style={[styles.msgTime, isMine && styles.msgTimeMine]}>
-            {formatTime(item.created_at)}
-          </Text>
-
-          {isMine && (
-            <TouchableOpacity
-              onPress={() => handleDeleteMessage(item.id)}
-              style={styles.deleteMsgBtn}
-            >
-              <Trash2 size={12} color={isMine ? colors.neutral[0] + '80' : colors.neutral[400]} strokeWidth={2} />
-            </TouchableOpacity>
-          )}
-        </View>
+        <Bubble
+          m={item}
+          mine={mine}
+          showName={convo === 'family' && !mine && firstOfGroup}
+          showAvatar={convo === 'family' && !mine && lastOfGroup}
+          name={nameOf(item.sender_id)}
+          colorIndex={memberIndex(item.sender_id)}
+          tight={!lastOfGroup}
+          playing={player.playingId === item.id}
+          audioLoading={player.loadingId === item.id}
+          progress={player.playingId === item.id ? player.progress : 0}
+          onPlay={() => player.toggle(item.id, item.media_url ?? item._localUri ?? '')}
+          onOpenImage={(url) => setPreview(url)}
+          onRetry={() => deliver(convo, item)}
+          onLongPress={mine ? () => removeMessage(item) : undefined}
+        />
       </View>
     );
   };
 
-  const headerTitle = filter === 'broadcast' ? 'Family Channel' : recipientProfile?.display_name ?? 'Direct Message';
+  const recording = recorder.recordState === 'recording';
+
+  if (!family) {
+    return (
+      <View style={[styles.container, styles.center]}>
+        <Text style={styles.emptyTitle}>Join a family to chat</Text>
+      </View>
+    );
+  }
 
   return (
-    <View style={styles.container}>
-      <Stack.Screen options={{ headerShown: false }} />
+    <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      {/* Header */}
       <View style={styles.header}>
-        <View>
-          <Text style={styles.screenTitle}>Messages</Text>
-          <Text style={styles.headerSub}>{headerTitle}</Text>
-        </View>
+        <Text style={styles.screenTitle}>Chat</Text>
+        <Text style={styles.headerSub} numberOfLines={1}>
+          {partner ? `Private chat with ${partner.display_name}` : `${family.name} · everyone`}
+        </Text>
       </View>
 
-      {/* Filter Tabs */}
-      <View style={styles.tabRow}>
-        <TouchableOpacity
-          style={[styles.tab, filter === 'broadcast' && styles.tabActive]}
-          onPress={() => { setFilter('broadcast'); setDirectMemberId(null); }}
-        >
-          <Radio size={16} color={filter === 'broadcast' ? colors.neutral[900] : colors.neutral[400]} strokeWidth={2} />
-          <Text style={[styles.tabText, filter === 'broadcast' && styles.tabTextActive]}>Broadcast</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.tab, filter === 'direct' && styles.tabActive]}
-          onPress={() => { setFilter('direct'); setShowMemberPicker(true); }}
-        >
-          <MessageCircle size={16} color={filter === 'direct' ? colors.neutral[900] : colors.neutral[400]} strokeWidth={2} />
-          <Text style={[styles.tabText, filter === 'direct' && styles.tabTextActive]}>Direct</Text>
-        </TouchableOpacity>
-      </View>
+      {/* Conversations */}
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.convoRow} style={styles.convoScroll}>
+        <ConvoChip label="Family" active={convo === 'family'} unread={unread.family} onPress={() => setConvo('family')}>
+          <View style={[styles.groupIcon, convo === 'family' && styles.groupIconActive]}>
+            <Users size={20} color={convo === 'family' ? colors.neutral[0] : colors.primary[600]} strokeWidth={2} />
+          </View>
+        </ConvoChip>
+        {others.map((m) => (
+          <ConvoChip
+            key={m.id}
+            label={m.display_name.split(' ')[0]}
+            active={convo === m.id}
+            unread={unread[m.id]}
+            onPress={() => setConvo(m.id)}
+          >
+            <Avatar name={m.display_name} size={40} status={m.status} colorIndex={memberIndex(m.id)} />
+          </ConvoChip>
+        ))}
+      </ScrollView>
 
       {/* Messages */}
-      {loading ? (
-        <LoadingState label="Loading messages..." />
-      ) : filter === 'direct' && !recipientId ? (
-        <EmptyState
-          icon={<MessageCircle size={56} color={colors.neutral[300]} strokeWidth={1.5} />}
-          title="Select a family member"
-          subtitle="Choose someone to start a direct conversation."
-        />
-      ) : messages.length === 0 ? (
-        <EmptyState
-          icon={<MessageCircle size={56} color={colors.neutral[300]} strokeWidth={1.5} />}
-          title="No messages yet"
-          subtitle="Send the first message to your family!"
-        />
-      ) : (
-        <FlatList
-          ref={flatListRef}
-          data={messages}
-          keyExtractor={(item) => item.id}
-          renderItem={renderMessage}
-          contentContainerStyle={styles.listContent}
-          showsVerticalScrollIndicator={false}
-          onContentSizeChange={() => flatListRef.current?.scrollToEnd({ animated: false })}
-        />
+      <View style={styles.listWrap}>
+        {loading && items.length === 0 ? (
+          <View style={styles.center}>
+            <ActivityIndicator color={colors.primary[500]} />
+          </View>
+        ) : items.length === 0 ? (
+          <View style={styles.center}>
+            <Text style={styles.emptyTitle}>No messages yet</Text>
+            <Text style={styles.emptySub}>
+              {partner ? `Say hi to ${partner.display_name}` : 'Start the family conversation'}
+            </Text>
+          </View>
+        ) : (
+          <FlatList
+            inverted
+            data={items}
+            keyExtractor={(m) => m.id}
+            renderItem={renderItem}
+            contentContainerStyle={styles.listContent}
+            onEndReached={loadOlder}
+            onEndReachedThreshold={0.3}
+            keyboardShouldPersistTaps="handled"
+            initialNumToRender={20}
+            windowSize={11}
+            ListFooterComponent={loadingOlder ? <ActivityIndicator style={{ margin: spacing.md }} color={colors.neutral[400]} /> : null}
+          />
+        )}
+      </View>
+
+      {notice && (
+        <TouchableOpacity style={styles.notice} onPress={() => setNotice(null)}>
+          <Text style={styles.noticeText}>{notice}</Text>
+          <X size={14} color={colors.neutral[600]} />
+        </TouchableOpacity>
       )}
 
-      {/* Input Bar */}
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'web' ? undefined : 'padding'}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 0}
-      >
-        <View style={styles.inputBar}>
-          <View style={styles.inputActions}>
-            <TouchableOpacity onPress={handleSendImage} style={styles.inputActionBtn} hitSlop={8}>
-              <ImageIcon size={22} color={colors.neutral[500]} strokeWidth={2} />
-            </TouchableOpacity>
-            <TouchableOpacity onPress={handleSendFile} style={styles.inputActionBtn} hitSlop={8}>
-              <FileText size={22} color={colors.neutral[500]} strokeWidth={2} />
-            </TouchableOpacity>
+      {/* Composer */}
+      {recording ? (
+        <View style={styles.composer}>
+          <TouchableOpacity onPress={() => recorder.cancelRecording()} style={styles.iconBtn} hitSlop={8}>
+            <Trash2 size={22} color={colors.error[500]} strokeWidth={2} />
+          </TouchableOpacity>
+          <View style={styles.recBar}>
+            <View style={styles.recDot} />
+            <Text style={styles.recText}>Recording  {formatDuration(recorder.recordSeconds)}</Text>
           </View>
-
+          <TouchableOpacity onPress={sendVoice} style={styles.sendBtn}>
+            <Send size={20} color={colors.neutral[0]} strokeWidth={2} />
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <View style={styles.composer}>
+          {Platform.OS !== 'web' && (
+            <TouchableOpacity onPress={() => pickPhoto('camera')} style={styles.iconBtn} hitSlop={6}>
+              <Camera size={22} color={colors.neutral[500]} strokeWidth={2} />
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity onPress={() => pickPhoto('library')} style={styles.iconBtn} hitSlop={6}>
+            <ImageIcon size={22} color={colors.neutral[500]} strokeWidth={2} />
+          </TouchableOpacity>
           <TextInput
-            style={styles.textInput}
-            placeholder="Type a message..."
+            style={styles.input}
+            placeholder="Message"
             placeholderTextColor={colors.neutral[400]}
-            value={inputText}
-            onChangeText={setInputText}
+            value={input}
+            onChangeText={setInput}
             multiline
-            maxLength={500}
+            maxLength={2000}
+            onKeyPress={(e) => {
+              // Enter sends on web; Shift+Enter adds a new line.
+              const ne = e.nativeEvent as unknown as { key: string; shiftKey?: boolean };
+              if (Platform.OS === 'web' && ne.key === 'Enter' && !ne.shiftKey) {
+                (e as unknown as { preventDefault: () => void }).preventDefault();
+                sendText();
+              }
+            }}
           />
-
-          {inputText.trim() ? (
-            <TouchableOpacity onPress={handleSendText} style={styles.sendBtn}>
+          {input.trim() ? (
+            <TouchableOpacity onPress={sendText} style={styles.sendBtn}>
               <Send size={20} color={colors.neutral[0]} strokeWidth={2} />
             </TouchableOpacity>
-          ) : recorder.recordState === 'recording' ? (
-            <View style={styles.recordingRow}>
-              <TouchableOpacity onPress={handleCancelRecording} style={styles.cancelRecBtn}>
-                <MicOff size={20} color={colors.error[500]} strokeWidth={2} />
-              </TouchableOpacity>
-              <TouchableOpacity onPress={handleStopAndSendRecording} style={styles.sendRecBtn}>
-                <Send size={20} color={colors.neutral[0]} strokeWidth={2} />
-              </TouchableOpacity>
-            </View>
           ) : (
-            <TouchableOpacity
-              onPressIn={handleStartRecording}
-              onPressOut={handleStopAndSendRecording}
-              style={styles.micBtn}
-            >
+            <TouchableOpacity onPress={startVoice} style={styles.micBtn}>
               <Mic size={22} color={colors.neutral[0]} strokeWidth={2} />
             </TouchableOpacity>
           )}
         </View>
+      )}
 
-        {recorder.recordState === 'recording' && (
-          <View style={styles.recordingIndicator}>
-            <View style={styles.recordingDot} />
-            <Text style={styles.recordingText}>
-              Recording... {formatDuration(recorder.recordSeconds)}
-            </Text>
-          </View>
-        )}
-      </KeyboardAvoidingView>
-
-      {/* Member Picker Modal */}
-      <Modal visible={showMemberPicker} transparent animationType="slide" onRequestClose={() => setShowMemberPicker(false)}>
-        <Pressable style={styles.pickerOverlay} onPress={() => setShowMemberPicker(false)}>
-          <Pressable style={styles.pickerSheet} onPress={(e) => e.stopPropagation()}>
-            <View style={styles.pickerHeader}>
-              <Text style={styles.pickerTitle}>Start Direct Chat</Text>
-              <TouchableOpacity onPress={() => setShowMemberPicker(false)}>
-                <X size={22} color={colors.neutral[500]} strokeWidth={2} />
-              </TouchableOpacity>
-            </View>
-            {otherMembers.length === 0 ? (
-              <Text style={styles.pickerEmpty}>No other family members yet.</Text>
-            ) : (
-              otherMembers.map((m) => {
-                const idx = colorIndexFor(m.id);
-                return (
-                  <TouchableOpacity
-                    key={m.id}
-                    style={styles.pickerItem}
-                    onPress={() => {
-                      setDirectMemberId(m.id);
-                      setShowMemberPicker(false);
-                    }}
-                  >
-                    <Avatar name={m.display_name} size={44} status={m.status} colorIndex={idx} />
-                    <View>
-                      <Text style={styles.pickerItemName}>{m.display_name}</Text>
-                      <Text style={styles.pickerItemStatus}>{m.status}</Text>
-                    </View>
-                  </TouchableOpacity>
-                );
-              })
-            )}
-          </Pressable>
-        </Pressable>
-      </Modal>
-
-      {/* Image Preview Modal */}
-      <Modal visible={!!previewImage} transparent animationType="fade" onRequestClose={() => setPreviewImage(null)}>
-        <Pressable style={styles.previewOverlay} onPress={() => setPreviewImage(null)}>
-          <Image source={{ uri: previewImage ?? '' }} style={styles.previewImage} resizeMode="contain" />
-          <TouchableOpacity style={styles.previewClose} onPress={() => setPreviewImage(null)}>
-            <X size={28} color={colors.neutral[0]} strokeWidth={2} />
+      {/* Full-screen photo */}
+      <Modal visible={!!preview} transparent animationType="fade" onRequestClose={() => setPreview(null)}>
+        <Pressable style={styles.previewOverlay} onPress={() => setPreview(null)}>
+          {preview && <Image source={{ uri: preview }} style={styles.previewImage} resizeMode="contain" />}
+          <TouchableOpacity style={styles.previewClose} onPress={() => setPreview(null)}>
+            <X size={26} color={colors.neutral[0]} strokeWidth={2} />
           </TouchableOpacity>
         </Pressable>
       </Modal>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
+function ConvoChip({
+  label,
+  active,
+  unread,
+  onPress,
+  children,
+}: {
+  label: string;
+  active: boolean;
+  unread?: number;
+  onPress: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <TouchableOpacity style={styles.chip} onPress={onPress} activeOpacity={0.7}>
+      <View style={[styles.chipRing, active && styles.chipRingActive]}>{children}</View>
+      {!!unread && (
+        <View style={styles.badge}>
+          <Text style={styles.badgeText}>{unread > 9 ? '9+' : unread}</Text>
+        </View>
+      )}
+      <Text style={[styles.chipLabel, active && styles.chipLabelActive]} numberOfLines={1}>
+        {label}
+      </Text>
+    </TouchableOpacity>
+  );
+}
+
+const Bubble = memo(function Bubble({
+  m,
+  mine,
+  showName,
+  showAvatar,
+  name,
+  colorIndex,
+  tight,
+  playing,
+  audioLoading,
+  progress,
+  onPlay,
+  onOpenImage,
+  onRetry,
+  onLongPress,
+}: {
+  m: ChatMessage;
+  mine: boolean;
+  showName: boolean;
+  showAvatar: boolean;
+  name: string;
+  colorIndex: number;
+  tight: boolean;
+  playing: boolean;
+  audioLoading: boolean;
+  progress: number;
+  onPlay: () => void;
+  onOpenImage: (url: string) => void;
+  onRetry: () => void;
+  onLongPress?: () => void;
+}) {
+  const [imageUrl, setImageUrl] = useState<string | null>(
+    m._localUri ?? (m.media_type === 'image' && m.media_url ? cachedMediaUrl(m.media_url) : null)
+  );
+  useEffect(() => {
+    if (m.media_type !== 'image' || imageUrl || !m.media_url) return;
+    let live = true;
+    getMediaUrl(m.media_url).then((u) => live && u && setImageUrl(u));
+    return () => {
+      live = false;
+    };
+  }, [m.media_type, m.media_url, imageUrl]);
+
+  const isImage = m.media_type === 'image';
+  const fg = mine ? colors.neutral[0] : colors.neutral[900];
+
+  return (
+    <View style={[styles.row, mine ? styles.rowMine : styles.rowOther, tight && styles.rowTight]}>
+      {!mine && (
+        <View style={styles.avatarSlot}>{showAvatar && <Avatar name={name} size={28} colorIndex={colorIndex} />}</View>
+      )}
+      <Pressable
+        onLongPress={onLongPress}
+        delayLongPress={350}
+        style={[
+          styles.bubble,
+          mine ? styles.bubbleMine : styles.bubbleOther,
+          isImage && styles.bubbleImage,
+          m._status === 'failed' && styles.bubbleFailed,
+        ]}
+      >
+        {showName && <Text style={[styles.sender, isImage && styles.senderOnImage]}>{name}</Text>}
+
+        {isImage && (
+          <TouchableOpacity activeOpacity={0.9} onPress={() => imageUrl && onOpenImage(imageUrl)} onLongPress={onLongPress}>
+            {imageUrl ? (
+              <Image source={{ uri: imageUrl }} style={styles.photo} resizeMode="cover" />
+            ) : (
+              <View style={[styles.photo, styles.photoLoading]}>
+                <ActivityIndicator color={colors.neutral[400]} />
+              </View>
+            )}
+            {m._status === 'sending' && (
+              <View style={styles.photoOverlay}>
+                <ActivityIndicator color={colors.neutral[0]} />
+              </View>
+            )}
+          </TouchableOpacity>
+        )}
+
+        {m.media_type === 'audio' && (
+          <View style={styles.voice}>
+            <TouchableOpacity onPress={onPlay} style={[styles.playBtn, mine && styles.playBtnMine]} disabled={audioLoading}>
+              {audioLoading ? (
+                <ActivityIndicator size="small" color={mine ? colors.primary[600] : colors.neutral[0]} />
+              ) : playing ? (
+                <Pause size={16} color={mine ? colors.primary[600] : colors.neutral[0]} fill={mine ? colors.primary[600] : colors.neutral[0]} />
+              ) : (
+                <Play size={16} color={mine ? colors.primary[600] : colors.neutral[0]} fill={mine ? colors.primary[600] : colors.neutral[0]} />
+              )}
+            </TouchableOpacity>
+            <View style={[styles.track, mine && styles.trackMine]}>
+              <View style={[styles.trackFill, mine && styles.trackFillMine, { width: `${Math.round(progress * 100)}%` }]} />
+            </View>
+            <Text style={[styles.voiceTime, { color: fg }]}>{formatDuration(m.duration_seconds ?? 0)}</Text>
+          </View>
+        )}
+
+        {!m.media_type && !!m.text && <Text style={[styles.text, { color: fg }]}>{m.text}</Text>}
+        {m.media_type === 'file' && <Text style={[styles.text, { color: fg }]}>📎 {m.text ?? 'File'}</Text>}
+
+        <View style={[styles.meta, isImage && styles.metaOnImage]}>
+          {m._status === 'failed' ? (
+            <TouchableOpacity onPress={onRetry} style={styles.retry} hitSlop={8}>
+              <RotateCw size={12} color={colors.error[500]} />
+              <Text style={styles.retryText}>Not sent · Retry</Text>
+            </TouchableOpacity>
+          ) : (
+            <Text style={[styles.time, mine && !isImage && styles.timeMine]}>
+              {m._status === 'sending' ? 'Sending…' : formatTime(m.created_at)}
+            </Text>
+          )}
+        </View>
+      </Pressable>
+    </View>
+  );
+});
+
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: colors.neutral[50],
-  },
+  container: { flex: 1, backgroundColor: colors.neutral[50] },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xl },
   header: {
+    paddingTop: spacing.xl + spacing.md,
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.xs,
+  },
+  screenTitle: { fontSize: 28, lineHeight: 34, fontFamily: typography.fontFamilyBold, color: colors.neutral[900] },
+  headerSub: { fontSize: 13, fontFamily: typography.fontFamilyRegular, color: colors.neutral[500] },
+
+  convoScroll: { flexGrow: 0, borderBottomWidth: 1, borderBottomColor: colors.neutral[200] },
+  convoRow: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm, gap: spacing.sm },
+  chip: { alignItems: 'center', width: 60 },
+  chipRing: { padding: 2, borderRadius: 26, borderWidth: 2, borderColor: 'transparent' },
+  chipRingActive: { borderColor: colors.primary[500] },
+  groupIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.primary[50],
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  groupIconActive: { backgroundColor: colors.primary[500] },
+  chipLabel: { marginTop: 2, fontSize: 11, fontFamily: typography.fontFamilyMedium, color: colors.neutral[500] },
+  chipLabelActive: { color: colors.primary[700], fontFamily: typography.fontFamilyBold },
+  badge: {
+    position: 'absolute',
+    top: 0,
+    right: 6,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    backgroundColor: colors.error[500],
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
+    borderColor: colors.neutral[50],
+  },
+  badgeText: { fontSize: 10, color: colors.neutral[0], fontFamily: typography.fontFamilyBold },
+
+  listWrap: { flex: 1 },
+  listContent: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+  emptyTitle: { fontSize: 17, fontFamily: typography.fontFamilyBold, color: colors.neutral[700] },
+  emptySub: { marginTop: 4, fontSize: 14, fontFamily: typography.fontFamilyRegular, color: colors.neutral[500] },
+
+  dayWrap: { alignItems: 'center', marginVertical: spacing.sm },
+  dayText: {
+    fontSize: 11,
+    fontFamily: typography.fontFamilyMedium,
+    color: colors.neutral[500],
+    backgroundColor: colors.neutral[100],
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 10,
+    overflow: 'hidden',
+  },
+
+  row: { flexDirection: 'row', alignItems: 'flex-end', marginBottom: 8 },
+  rowTight: { marginBottom: 2 },
+  rowMine: { justifyContent: 'flex-end' },
+  rowOther: { justifyContent: 'flex-start' },
+  avatarSlot: { width: 32 },
+  bubble: { maxWidth: '78%', borderRadius: 18, paddingHorizontal: 12, paddingTop: 8, paddingBottom: 6 },
+  bubbleMine: { backgroundColor: colors.primary[500], borderBottomRightRadius: 6 },
+  bubbleOther: {
+    backgroundColor: colors.neutral[0],
+    borderBottomLeftRadius: 6,
+    borderWidth: 1,
+    borderColor: colors.neutral[100],
+  },
+  bubbleImage: { padding: 3, paddingTop: 3, paddingBottom: 3 },
+  bubbleFailed: { opacity: 0.75 },
+  sender: { fontSize: 12, fontFamily: typography.fontFamilyBold, color: colors.primary[700], marginBottom: 2 },
+  senderOnImage: { marginHorizontal: 8, marginTop: 4 },
+  text: { fontSize: 15, lineHeight: 21, fontFamily: typography.fontFamilyRegular },
+  meta: { alignSelf: 'flex-end', marginTop: 2 },
+  metaOnImage: { position: 'absolute', right: 10, bottom: 8 },
+  time: { fontSize: 10, fontFamily: typography.fontFamilyRegular, color: colors.neutral[400] },
+  timeMine: { color: 'rgba(255,255,255,0.8)' },
+  retry: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: colors.neutral[0], borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2 },
+  retryText: { fontSize: 11, fontFamily: typography.fontFamilyBold, color: colors.error[500] },
+
+  photo: { width: 220, height: 260, borderRadius: 15, backgroundColor: colors.neutral[100] },
+  photoLoading: { alignItems: 'center', justifyContent: 'center' },
+  photoOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: 15,
+    backgroundColor: 'rgba(0,0,0,0.3)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  voice: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 190, paddingVertical: 2 },
+  playBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: colors.primary[500],
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  playBtnMine: { backgroundColor: colors.neutral[0] },
+  track: { flex: 1, height: 4, borderRadius: 2, backgroundColor: colors.neutral[200], overflow: 'hidden' },
+  trackMine: { backgroundColor: 'rgba(255,255,255,0.35)' },
+  trackFill: { height: 4, backgroundColor: colors.primary[500] },
+  trackFillMine: { backgroundColor: colors.neutral[0] },
+  voiceTime: { fontSize: 12, fontFamily: typography.fontFamilyMedium, minWidth: 34, textAlign: 'right' },
+
+  notice: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingTop: spacing.xl + spacing.md,
-    paddingBottom: spacing.sm,
-    paddingHorizontal: spacing.lg,
-  },
-  screenTitle: {
-    fontSize: 28,
-    lineHeight: 34,
-    fontFamily: typography.fontFamilyBold,
-    color: colors.neutral[900],
-  },
-  headerSub: {
-    fontSize: 14,
-    fontFamily: typography.fontFamilyRegular,
-    color: colors.neutral[500],
-  },
-  tabRow: {
-    flexDirection: 'row',
+    gap: 8,
+    marginHorizontal: spacing.md,
+    marginBottom: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     backgroundColor: colors.neutral[100],
     borderRadius: radius.md,
-    padding: 4,
-    marginHorizontal: spacing.lg,
-    marginBottom: spacing.sm,
   },
-  tab: {
-    flex: 1,
-    flexDirection: 'row',
-    paddingVertical: spacing.sm + 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.xs,
-    borderRadius: radius.sm,
-  },
-  tabActive: {
-    backgroundColor: colors.neutral[0],
-    shadowColor: colors.neutral[900],
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.08,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  tabText: {
-    fontSize: 14,
-    fontFamily: typography.fontFamilyMedium,
-    color: colors.neutral[500],
-  },
-  tabTextActive: {
-    color: colors.neutral[900],
-    fontFamily: typography.fontFamilyBold,
-  },
-  listContent: {
-    paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.md,
-  },
-  msgRow: {
-    flexDirection: 'row',
-    marginBottom: spacing.md,
-    gap: spacing.sm,
-  },
-  msgRowMine: {
-    justifyContent: 'flex-end',
-  },
-  msgRowOther: {
-    justifyContent: 'flex-start',
-  },
-  msgBubble: {
-    maxWidth: '75%',
-    borderRadius: radius.lg,
-    padding: spacing.md,
-    position: 'relative',
-  },
-  msgBubbleMine: {
-    backgroundColor: colors.primary[500],
-    borderBottomRightRadius: radius.sm,
-  },
-  msgBubbleOther: {
-    backgroundColor: colors.neutral[0],
-    borderBottomLeftRadius: radius.sm,
-    shadowColor: colors.neutral[900],
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.04,
-    shadowRadius: 4,
-    elevation: 1,
-  },
-  senderName: {
-    fontSize: 12,
-    fontFamily: typography.fontFamilyBold,
-    color: colors.primary[700],
-    marginBottom: 4,
-  },
-  msgText: {
-    fontSize: 15,
-    lineHeight: 21,
-    fontFamily: typography.fontFamilyRegular,
-    color: colors.neutral[900],
-  },
-  msgTextMine: {
-    color: colors.neutral[0],
-  },
-  msgTime: {
-    fontSize: 10,
-    fontFamily: typography.fontFamilyRegular,
-    color: colors.neutral[400],
-    marginTop: 4,
-    alignSelf: 'flex-end',
-  },
-  msgTimeMine: {
-    color: colors.neutral[0] + 'CC',
-  },
-  msgImage: {
-    width: 220,
-    height: 220,
-    borderRadius: radius.md,
-    marginBottom: 4,
-  },
-  audioRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    minWidth: 180,
-  },
-  audioPlayBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: colors.secondary[500],
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  audioWaveform: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 2,
-    height: 28,
-  },
-  waveformBar: {
-    flex: 1,
-    borderRadius: 2,
-    minHeight: 4,
-  },
-  audioDuration: {
-    fontSize: 12,
-    fontFamily: typography.fontFamilyMedium,
-    color: colors.neutral[700],
-  },
-  fileRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-  fileName: {
-    fontSize: 14,
-    fontFamily: typography.fontFamilyMedium,
-    color: colors.neutral[900],
-    flexShrink: 1,
-  },
-  deleteMsgBtn: {
-    position: 'absolute',
-    top: 4,
-    right: 4,
-    padding: 4,
-  },
-  inputBar: {
+  noticeText: { flex: 1, fontSize: 13, fontFamily: typography.fontFamilyRegular, color: colors.neutral[700] },
+
+  composer: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    backgroundColor: colors.neutral[0],
+    gap: 6,
     paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.sm,
-    gap: spacing.sm,
+    paddingTop: spacing.sm,
+    paddingBottom: Platform.OS === 'ios' ? spacing.md : spacing.sm,
+    backgroundColor: colors.neutral[0],
     borderTopWidth: 1,
     borderTopColor: colors.neutral[200],
   },
-  inputActions: {
-    flexDirection: 'row',
-    gap: spacing.xs,
-    paddingBottom: spacing.sm,
-  },
-  inputActionBtn: {
-    padding: spacing.xs,
-  },
-  textInput: {
+  iconBtn: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
+  input: {
     flex: 1,
-    minHeight: 40,
-    maxHeight: 100,
-    borderWidth: 1.5,
-    borderColor: colors.neutral[200],
-    borderRadius: radius.lg,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm + 2,
+    minHeight: 44,
+    maxHeight: 120,
+    borderRadius: 22,
+    paddingHorizontal: 16,
+    paddingTop: 11,
+    paddingBottom: 11,
     fontSize: 15,
     fontFamily: typography.fontFamilyRegular,
     color: colors.neutral[900],
-    backgroundColor: colors.neutral[50],
+    backgroundColor: colors.neutral[100],
   },
   sendBtn: {
     width: 44,
@@ -779,119 +831,33 @@ const styles = StyleSheet.create({
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: colors.secondary[500],
+    backgroundColor: colors.primary[500],
     alignItems: 'center',
     justifyContent: 'center',
   },
-  recordingRow: {
-    flexDirection: 'row',
-    gap: spacing.xs,
-  },
-  cancelRecBtn: {
-    width: 44,
+  recBar: {
+    flex: 1,
     height: 44,
     borderRadius: 22,
     backgroundColor: colors.error[50],
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sendRecBtn: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: colors.success[500],
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  recordingIndicator: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.sm,
-    backgroundColor: colors.error[50],
-    paddingVertical: spacing.sm,
+    paddingHorizontal: 16,
+    gap: 8,
   },
-  recordingDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: colors.error[500],
-  },
-  recordingText: {
-    fontSize: 14,
-    fontFamily: typography.fontFamilyMedium,
-    color: colors.error[700],
-  },
-  // Member picker
-  pickerOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(15,18,22,0.5)',
-    justifyContent: 'flex-end',
-  },
-  pickerSheet: {
-    backgroundColor: colors.neutral[0],
-    borderTopLeftRadius: radius.xl,
-    borderTopRightRadius: radius.xl,
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.md,
-    paddingBottom: spacing.xxl,
-  },
-  pickerHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: spacing.lg,
-  },
-  pickerTitle: {
-    fontSize: 20,
-    fontFamily: typography.fontFamilyBold,
-    color: colors.neutral[900],
-  },
-  pickerEmpty: {
-    fontSize: 15,
-    fontFamily: typography.fontFamilyRegular,
-    color: colors.neutral[400],
-    textAlign: 'center',
-    paddingVertical: spacing.xl,
-  },
-  pickerItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    paddingVertical: spacing.md,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.neutral[100],
-  },
-  pickerItemName: {
-    fontSize: 16,
-    fontFamily: typography.fontFamilyBold,
-    color: colors.neutral[900],
-  },
-  pickerItemStatus: {
-    fontSize: 13,
-    fontFamily: typography.fontFamilyRegular,
-    color: colors.neutral[500],
-    textTransform: 'capitalize',
-  },
-  // Image preview
-  previewOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.9)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  previewImage: {
-    width: '90%',
-    height: '70%',
-  },
+  recDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.error[500] },
+  recText: { fontSize: 15, fontFamily: typography.fontFamilyMedium, color: colors.error[700] },
+
+  previewOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.92)', alignItems: 'center', justifyContent: 'center' },
+  previewImage: { width: '94%', height: '80%' },
   previewClose: {
     position: 'absolute',
-    top: 60,
-    right: 24,
+    top: 50,
+    right: 20,
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: 'rgba(0,0,0,0.5)',
+    backgroundColor: 'rgba(255,255,255,0.15)',
     alignItems: 'center',
     justifyContent: 'center',
   },

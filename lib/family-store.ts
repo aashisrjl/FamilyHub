@@ -1,9 +1,9 @@
 import { create } from 'zustand';
 import { supabase } from './supabase';
 import type { Family, Profile, MotorSession, SosAlert, RingAlert, TankType, QuickAction } from './types';
-import { notifyMotorAction, notifyGateToggle, stopContinuousAlarm, notifyProximityAlert, notifyHomeArrival, notifyHomeDeparture, showSystemNotification, playChime } from './sound-notifications';
+import { notifyMotorAction, notifyGateToggle, stopContinuousAlarm, notifyProximityAlert, notifyHomeArrival, notifyHomeDeparture, quietNotify } from './sound-notifications';
 import { getCurrentUserLocation, updateUserLocationInDB, calculateDistance, formatDistance } from './location-utils';
-import { sendExpoPushNotification } from './push-notifications';
+import { notifyFamily } from './push-notifications';
 import { sendEmergencyEmailToFamily, sendRingUserEmail } from './email-service';
 
 
@@ -54,25 +54,13 @@ let subscribedFamilyId: string | null = null;
 
 /** Push-notify existing members that someone joined (best effort). */
 async function announceJoin(family: Family, userId: string) {
-  try {
-    const { data } = await supabase.from('profiles').select('id, display_name, push_token').eq('family_id', family.id);
-    const rows = (data ?? []) as Pick<Profile, 'id' | 'display_name' | 'push_token'>[];
-    const me = rows.find((r) => r.id === userId);
-    const tokens = rows
-      .filter((r) => r.id !== userId)
-      .map((r) => r.push_token)
-      .filter((t): t is string => !!t);
-    if (tokens.length) {
-      await sendExpoPushNotification(
-        tokens,
-        'New family member',
-        `${me?.display_name ?? 'Someone'} joined ${family.name} on FamilyHub`,
-        { type: 'family_join', familyId: family.id }
-      );
-    }
-  } catch {
-    // best effort
-  }
+  const { data } = await supabase.from('profiles').select('display_name').eq('id', userId).maybeSingle();
+  await notifyFamily({
+    title: 'New family member',
+    body: `${data?.display_name ?? 'Someone'} joined ${family.name}`,
+    kind: 'family',
+    data: { type: 'family_join', familyId: family.id },
+  });
 }
 let activeHubChannel: ReturnType<typeof supabase.channel> | null = null;
 let memberGeofenceState = new Map<string, boolean>();
@@ -233,8 +221,7 @@ export const useFamilyStore = create<FamilyState>((set, get) => ({
                 supabase.auth.getUser().then(({ data: auth }) => {
                   if (m.id === auth.user?.id) return;
                   set({ lastJoined: { name: m.display_name, at: Date.now() } });
-                  playChime('success');
-                  showSystemNotification('New family member', `${m.display_name} joined ${get().family?.name ?? 'your family'}`);
+                  quietNotify('New family member', `${m.display_name} joined ${get().family?.name ?? 'your family'}`);
                 });
               });
             });
@@ -484,23 +471,13 @@ export const useFamilyStore = create<FamilyState>((set, get) => ({
       });
     }
 
-    // Send Expo Push Notification to target member(s)
-    const targetMembers = targetId
-      ? get().members.filter((m) => m.id === targetId)
-      : get().members.filter((m) => m.id !== senderId);
-
-    const pushTokens = targetMembers
-      .map((m) => m.push_token)
-      .filter((t): t is string => !!t && t.startsWith('ExponentPushToken'));
-
-    if (pushTokens.length > 0) {
-      sendExpoPushNotification(
-        pushTokens,
-        `🔔 ${senderName} is ringing you!`,
-        `Tap to open FamilyHub and respond.`,
-        { type: 'ring', senderId }
-      );
-    }
+    notifyFamily({
+      title: `🔔 ${senderName} is ringing you`,
+      body: 'Tap to open FamilyHub and respond.',
+      kind: 'ring',
+      targetIds: targetId ? [targetId] : undefined,
+      data: { type: 'ring', senderId },
+    });
 
     // Trigger ring email notification behind the scenes
     sendRingUserEmail(famId, senderId, senderName, targetId);

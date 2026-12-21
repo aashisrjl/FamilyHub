@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View, Text, Modal, TouchableOpacity, Platform } from 'react-native';
 import { Tabs } from 'expo-router';
 import * as Speech from 'expo-speech';
@@ -7,6 +7,7 @@ import { useAuthStore } from '@/lib/auth-store';
 import { useFamilyStore } from '@/lib/family-store';
 import { useAppMode } from '@/lib/mode-store';
 import { useInvitationStore } from '@/lib/invitations';
+import { useChatStore, totalUnread } from '@/lib/chat';
 import { notifyRingReceived, notifySosAlert, requestNotificationPermissions } from '@/lib/sound-notifications';
 import { Button } from '@/components/Button';
 import { Home, CheckSquare, MessageCircle, Users, BellRing, User, Wallet } from 'lucide-react-native';
@@ -15,6 +16,17 @@ export default function TabLayout() {
   const { user, profile } = useAuthStore();
   const { subscribe, unsubscribe, incomingRing, clearIncomingRing, recentSos, members, family } = useFamilyStore();
   const { received: pendingInvites, load: loadInvites, subscribe: subscribeInvites } = useInvitationStore();
+  const chatUnread = useChatStore((s) => totalUnread(s.unread));
+  const subscribeChat = useChatStore((s) => s.subscribe);
+
+  // New chat messages anywhere in the app: unread badge + quiet notification when hidden.
+  const chatFamilyId = family?.id ?? null;
+  const membersRef = useRef(members);
+  membersRef.current = members;
+  useEffect(() => {
+    if (!chatFamilyId || !user) return;
+    return subscribeChat(chatFamilyId, user.id, (id) => membersRef.current.find((m) => m.id === id)?.display_name ?? 'Family member');
+  }, [chatFamilyId, user?.id, subscribeChat]);
   const [mode] = useAppMode(!!family);
   const familyMode = mode === 'family';
   const [activeRingModal, setActiveRingModal] = useState(false);
@@ -131,6 +143,7 @@ export default function TabLayout() {
           options={{
             title: 'Chat',
             href: family && familyMode ? undefined : null,
+            tabBarBadge: chatUnread > 0 ? (chatUnread > 9 ? '9+' : chatUnread) : undefined,
             tabBarIcon: ({ size, color }) => (
               <MessageCircle size={size} color={color} strokeWidth={2} />
             ),

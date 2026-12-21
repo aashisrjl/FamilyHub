@@ -8,14 +8,23 @@ import { supabase } from '@/lib/supabase';
 if (Platform.OS !== 'web') {
   try {
     Notifications.setNotificationHandler({
-      handleNotification: async () => ({
-        shouldShowAlert: true,
-        shouldShowBanner: true,
-        shouldShowList: true,
-        shouldPlaySound: true,
-        shouldSetBadge: true,
-        priority: Notifications.AndroidNotificationPriority.MAX,
-      }),
+      handleNotification: async (n) => {
+        // Only emergencies make a sound while the app is open; everything else is a quiet banner.
+        const kind = (n.request.content.data as { kind?: string } | undefined)?.kind;
+        const urgent = kind === 'sos' || kind === 'ring';
+        // Chat messages are already shown in the open app (badge + live list).
+        const inAppOnly = kind === 'message';
+        return {
+          shouldShowAlert: !inAppOnly,
+          shouldShowBanner: !inAppOnly,
+          shouldShowList: true,
+          shouldPlaySound: urgent,
+          shouldSetBadge: false,
+          priority: urgent
+            ? Notifications.AndroidNotificationPriority.MAX
+            : Notifications.AndroidNotificationPriority.DEFAULT,
+        };
+      },
     });
   } catch {
     // silent
@@ -72,6 +81,11 @@ export async function registerForPushNotificationsAsync(userId?: string): Promis
         lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
         sound: 'default',
       });
+      await Notifications.setNotificationChannelAsync('familyhub-updates', {
+        name: 'Messages & family updates',
+        importance: Notifications.AndroidImportance.DEFAULT,
+        sound: 'default',
+      });
     }
 
     // Save token to Supabase profiles table if userId is provided
@@ -94,40 +108,23 @@ export async function savePushTokenToProfile(userId: string, token: string) {
   }
 }
 
-/** Send Expo Push Notification to a list of Expo push tokens */
-export async function sendExpoPushNotification(
-  tokens: string[],
-  title: string,
-  body: string,
-  data: Record<string, any> = {}
-) {
-  const validTokens = tokens.filter((t) => t && t.startsWith('ExponentPushToken'));
-  if (validTokens.length === 0) return false;
+export type NotifyKind = 'message' | 'task' | 'sos' | 'ring' | 'family';
 
-  const messages = validTokens.map((token) => ({
-    to: token,
-    sound: 'default',
-    title,
-    body,
-    data,
-    channelId: 'familyhub-alarms',
-    priority: 'high',
-  }));
-
+/**
+ * Push-notify members of your family (everyone else, or `targetIds`).
+ * Sent by the `notify` server function, which looks up device tokens itself.
+ * Best effort: never throws.
+ */
+export async function notifyFamily(params: {
+  title: string;
+  body: string;
+  kind: NotifyKind;
+  targetIds?: string[];
+  data?: Record<string, unknown>;
+}) {
   try {
-    const response = await fetch('https://exp.host/--/api/v2/push/send', {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Accept-encoding': 'gzip, deflate',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(messages),
-    });
-    const result = await response.json();
-    return result;
-  } catch (error) {
-    console.error('Error sending Expo push notification:', error);
-    return false;
+    await supabase.functions.invoke('notify', { body: params });
+  } catch {
+    // best effort
   }
 }

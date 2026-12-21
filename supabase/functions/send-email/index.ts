@@ -11,6 +11,7 @@ import { withSupabase } from 'npm:@supabase/server';
  */
 
 const FROM = Deno.env.get('RESEND_FROM') ?? 'FamilyHub <onboarding@resend.dev>';
+const APP_URL = (Deno.env.get('APP_URL') ?? 'https://familyhub.aashisrijal.com.np').replace(/\/$/, '');
 
 const esc = (v: unknown) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -98,8 +99,11 @@ export default {
         `<p style="margin:0 0 16px;"><strong>${esc(inv.inviter_name)}</strong> invited you to their family on FamilyHub to share expenses, plan family tasks and keep in touch.</p>
          <p style="margin:0 0 6px;color:#64748b;font-size:13px;text-align:center;">Your family code</p>
          <p style="margin:0 0 16px;font-size:30px;letter-spacing:6px;font-weight:700;color:#1a6bb0;text-align:center;">${esc(fam?.code ?? '')}</p>
+         <p style="margin:0 0 18px;text-align:center;">
+           <a href="${APP_URL}" style="display:inline-block;background:#1a6bb0;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 26px;border-radius:10px;">Open FamilyHub</a>
+         </p>
          <ol style="margin:0;padding-left:20px;">
-           <li>Open FamilyHub and sign in (or sign up) with <strong>${esc(inv.invited_email)}</strong>.</li>
+           <li>Open <a href="${APP_URL}" style="color:#1a6bb0;">${esc(APP_URL.replace(/^https?:\/\//, ''))}</a> and sign in (or sign up) with <strong>${esc(inv.invited_email)}</strong>.</li>
            <li>Go to the <strong>Family</strong> tab and tap <strong>Accept</strong> on the invitation.</li>
            <li>Or choose <strong>Join with code</strong> and enter the code above.</li>
          </ol>`,
@@ -109,7 +113,7 @@ export default {
         [inv.invited_email],
         `${inv.inviter_name} invited you to join ${inv.family_name} on FamilyHub`,
         html,
-        `${inv.inviter_name} invited you to join ${inv.family_name} on FamilyHub. Sign in with ${inv.invited_email} and accept in the Family tab, or join with code ${fam?.code ?? ''}.`
+        `${inv.inviter_name} invited you to join ${inv.family_name} on FamilyHub. Sign in with ${inv.invited_email} and accept in the Family tab, or join with code ${fam?.code ?? ''}.\n\nOpen FamilyHub: ${APP_URL}`
       );
       return Response.json(result);
     }
@@ -130,14 +134,14 @@ export default {
       const accent = ACCENTS[body.tone] ?? ACCENTS.info;
       const html = layout(
         title,
-        `<p style="margin:0 0 8px;color:#64748b;font-size:13px;">From ${esc(me.display_name)}</p><p style="margin:0;">${esc(message)}</p>`,
+        `<p style="margin:0 0 8px;color:#64748b;font-size:13px;">From ${esc(me.display_name)}</p><p style="margin:0 0 14px;">${esc(message)}</p><p style="margin:0;"><a href="${APP_URL}" style="color:#1a6bb0;font-weight:600;">Open FamilyHub →</a></p>`,
         accent
       );
       const result = await sendViaResend(
         targets.map((m) => m.email),
         `FamilyHub: ${title}`,
         html,
-        `${title}\n\n${message}\n\nFrom ${me.display_name}`
+        `${title}\n\n${message}\n\nFrom ${me.display_name}\n\nOpen FamilyHub: ${APP_URL}`
       );
       return Response.json(result);
     }

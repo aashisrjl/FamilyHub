@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { supabase } from './supabase';
 import type { FamilyInvitation } from './types';
 import { sendFamilyInviteEmail, type EmailResult } from './email-service';
-import { showSystemNotification, playChime } from './sound-notifications';
+import { quietNotify } from './sound-notifications';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -119,8 +119,7 @@ export const useInvitationStore = create<InvitationState>((set, get) => ({
           row.invited_email.toLowerCase() === lower &&
           row.status === 'pending';
         if (isForMe) {
-          playChime('info');
-          showSystemNotification(
+          quietNotify(
             'Family invitation',
             `${row!.inviter_name ?? 'Someone'} invited you to join ${row!.family_name ?? 'their family'}`
           );

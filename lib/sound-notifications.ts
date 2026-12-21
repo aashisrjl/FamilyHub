@@ -1,4 +1,4 @@
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import * as Speech from 'expo-speech';
 import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
@@ -274,47 +274,51 @@ export function stopContinuousAlarm() {
   }
 }
 
-/** Gate Lock/Unlock Notification */
-export function notifyGateToggle(isLocked: boolean, senderName?: string) {
-  playChime(isLocked ? 'alert' : 'success');
-  const namePart = senderName ? ` by ${senderName}` : '';
-  const text = `Gate ${isLocked ? 'locked' : 'unlocked'}${namePart}`;
-  speakNotification(text);
-  showSystemNotification('Family Gate Status', text);
+/**
+ * Quiet notification: no sound, no speech. Shown in the system tray only when
+ * the app isn't on screen (the open app already shows the change itself).
+ */
+export function quietNotify(title: string, body: string) {
+  if (isAppVisible()) return;
+  showSystemNotification(title, body);
 }
 
-/** Motor Start/Stop Notification */
+function isAppVisible(): boolean {
+  if (Platform.OS === 'web') {
+    return typeof document === 'undefined' || document.visibilityState === 'visible';
+  }
+  return AppState.currentState === 'active';
+}
+
+/** Gate Lock/Unlock Notification */
+export function notifyGateToggle(isLocked: boolean, senderName?: string) {
+  quietNotify('Gate', `Gate ${isLocked ? 'locked' : 'unlocked'}${senderName ? ` by ${senderName}` : ''}`);
+}
+
+/** Motor Start/Stop Notification (only an expired timer raises an alarm) */
 export function notifyMotorAction(action: 'start' | 'stop' | 'expire', tank?: 'top' | 'down', senderName?: string) {
-  if (action === 'start') {
-    playChime('info');
-    const tankName = tank === 'top' ? 'Top tank' : 'Down tank';
-    const text = `${tankName} motor turned on${senderName ? ` by ${senderName}` : ''}`;
-    speakNotification(text);
-    showSystemNotification('Motor Machine Started', text);
-  } else if (action === 'expire') {
+  const tankName = tank === 'top' ? 'Top tank' : 'Down tank';
+  if (action === 'expire') {
     startContinuousAlarm(
-      '⚠️ MOTOR EXPIRED: TURN OFF MACHINE!',
-      'Water tank motor timer finished. Please turn off the machine!',
-      'Attention! Water tank motor timer finished. Please check water tank and turn off machine!'
+      '⚠️ Motor timer finished',
+      'Water tank motor timer finished. Please turn off the motor.',
+      'Water tank motor timer finished. Please turn off the motor.'
     );
+  } else if (action === 'start') {
+    quietNotify('Motor started', `${tankName} motor turned on${senderName ? ` by ${senderName}` : ''}`);
   } else {
     stopContinuousAlarm();
-    playChime('info');
-    const text = `Motor turned off${senderName ? ` by ${senderName}` : ''}`;
-    speakNotification(text);
-    showSystemNotification('Motor Machine Stopped', text);
+    quietNotify('Motor stopped', `Motor turned off${senderName ? ` by ${senderName}` : ''}`);
   }
 }
 
-/** Incoming Ring Notification */
+/** Incoming Ring: a short ring tone and a notification (no voice). */
 export function notifyRingReceived(senderName: string) {
   playChime('ring');
-  const text = `Attention! ${senderName} is ringing your device!`;
-  speakNotification(text);
-  showSystemNotification('Incoming Ring Alert', text, true);
+  showSystemNotification(`🔔 ${senderName} is ringing you`, 'Open FamilyHub to respond.', true);
 }
 
-/** Emergency SOS Notification */
+/** Emergency SOS: the one alert that stays loud. */
 export function notifySosAlert(senderName: string) {
   startContinuousAlarm(
     '🚨 EMERGENCY SOS ALERT!',
@@ -323,49 +327,19 @@ export function notifySosAlert(senderName: string) {
   );
 }
 
-/** New Message Notification */
+/** New chat message: quiet. */
 export function notifyNewMessage(senderName: string, textSnippet?: string) {
-  playChime('success');
-  const text = `New message from ${senderName}${textSnippet ? `: "${textSnippet.substring(0, 50)}"` : ''}`;
-  speakNotification(`New message from ${senderName}`);
-  showSystemNotification(`Message from ${senderName}`, textSnippet || 'Tap to view message');
+  quietNotify(senderName, textSnippet ? textSnippet.slice(0, 120) : 'Sent you a message');
 }
 
-/** Location Proximity Notification */
 export function notifyProximityAlert(memberName: string, distanceText: string) {
-  playChime('ring');
-  const text = `Proximity alert! ${memberName} is currently nearby (${distanceText})!`;
-  speakNotification(text);
-  showSystemNotification(`📍 Nearby Alert: ${memberName} is close!`, `${memberName} is ${distanceText} from your location.`);
+  quietNotify(`${memberName} is nearby`, `${memberName} is ${distanceText} from you.`);
 }
 
-/** Home Geofence Arrival Alert */
 export function notifyHomeArrival(memberName: string) {
-  playChime('success');
-  const text = `${memberName} has arrived at home!`;
-  speakNotification(text);
-  showSystemNotification(`🏠 Arrival Alert: ${memberName} is home!`, `${memberName} has entered the family home surrounding area.`);
+  quietNotify(`${memberName} is home`, `${memberName} arrived home.`);
 }
 
-/** Home Geofence Departure Alert */
 export function notifyHomeDeparture(memberName: string, distanceText: string) {
-  playChime('info');
-  const text = `${memberName} has left home (${distanceText})!`;
-  speakNotification(text);
-  showSystemNotification(`🚗 Departure Alert: ${memberName} left home!`, `${memberName} is currently ${distanceText} away from home.`);
+  quietNotify(`${memberName} left home`, `${memberName} is ${distanceText} from home.`);
 }
-
-/** Task Operation Notification */
-export function notifyTaskAction(action: 'created' | 'completed', title: string, userName?: string) {
-  playChime(action === 'completed' ? 'success' : 'info');
-  if (action === 'completed') {
-    const text = `Task "${title}" was completed by ${userName ?? 'a family member'}`;
-    speakNotification(text);
-    showSystemNotification('Task Completed', text);
-  } else {
-    const text = `New task added: ${title}`;
-    speakNotification(text);
-    showSystemNotification('New Task Added', text);
-  }
-}
-

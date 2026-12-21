@@ -6,7 +6,7 @@ import { colors, typography, radius, spacing } from '@/lib/theme';
 import { supabase } from '@/lib/supabase';
 import { useAuthStore } from '@/lib/auth-store';
 import { useFamilyStore } from '@/lib/family-store';
-import { sendExpoPushNotification } from '@/lib/push-notifications';
+import { notifyFamily } from '@/lib/push-notifications';
 import { sendEmergencyEmailToFamily } from '@/lib/email-service';
 import { Button } from './Button';
 
@@ -63,18 +63,12 @@ export function SosCard() {
     if (!family || !user) return;
     await supabase.from('sos_alerts').insert({ family_id: family.id, sent_by: user.id });
     const senderName = profile?.display_name ?? 'Family Member';
-    const tokens = members
-      .filter((m) => m.id !== user.id)
-      .map((m) => m.push_token)
-      .filter((t): t is string => !!t && t.startsWith('ExponentPushToken'));
-    if (tokens.length) {
-      sendExpoPushNotification(
-        tokens,
-        `🚨 Emergency SOS Alert from ${senderName}`,
-        `${senderName} triggered an emergency SOS alert on FamilyHub!`,
-        { type: 'sos', senderId: user.id }
-      );
-    }
+    notifyFamily({
+      title: `🚨 Emergency SOS from ${senderName}`,
+      body: `${senderName} needs help. Open FamilyHub now.`,
+      kind: 'sos',
+      data: { type: 'sos', senderId: user.id },
+    });
     sendEmergencyEmailToFamily(
       family.id,
       user.id,

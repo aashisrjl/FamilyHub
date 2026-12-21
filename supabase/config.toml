@@ -2,3 +2,7 @@
 # The function itself requires a signed-in user (withSupabase auth: 'user'),
 # verified against the project's JWT signing keys.
 verify_jwt = false
+
+[functions.notify]
+# Requires a signed-in user (withSupabase auth: 'user').
+verify_jwt = false

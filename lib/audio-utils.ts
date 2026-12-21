@@ -1,201 +1,209 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { Platform } from 'react-native';
 import { Audio, InterruptionModeIOS, InterruptionModeAndroid } from 'expo-av';
-import { supabase } from './supabase';
+import { getMediaUrl } from './chat';
 
-type RecordState = 'idle' | 'recording' | 'stopped';
+type RecordState = 'idle' | 'recording';
+export interface RecordingResult {
+  uri: string;
+  duration: number; // seconds
+  mimeType: string;
+}
 
+const PLAYBACK_MODE = {
+  allowsRecordingIOS: false,
+  playsInSilentModeIOS: true,
+  staysActiveInBackground: false,
+  interruptionModeIOS: InterruptionModeIOS.DoNotMix,
+  interruptionModeAndroid: InterruptionModeAndroid.DoNotMix,
+  shouldDuckAndroid: true,
+  playThroughEarpieceAndroid: false,
+};
+
+/** Voice notes: MediaRecorder on web, expo-av on iOS/Android. */
 export function useVoiceRecorder() {
   const [recordState, setRecordState] = useState<RecordState>('idle');
   const [recordSeconds, setRecordSeconds] = useState(0);
-  const recordingRef = useRef<typeof Audio.Recording.prototype | null>(null);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  useEffect(() => {
-    // Configure audio mode on mount
-    (async () => {
-      try {
-        await Audio.setAudioModeAsync({
-          allowsRecordingIOS: true,
-          playsInSilentModeIOS: true,
-          staysActiveInBackground: false,
-          interruptionModeIOS: InterruptionModeIOS.DoNotMix,
-          interruptionModeAndroid: InterruptionModeAndroid.DoNotMix,
-          shouldDuckAndroid: true,
-        });
-      } catch {
-        // Web or permission not granted — silent
-      }
-    })();
-    return () => {
-      stopTimer();
-    };
-  }, []);
+  const [error, setError] = useState<string | null>(null);
+  const nativeRec = useRef<Audio.Recording | null>(null);
+  const webRec = useRef<{ recorder: MediaRecorder; chunks: Blob[]; stream: MediaStream } | null>(null);
+  const startedAt = useRef(0);
+  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const stopTimer = () => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
+    if (timer.current) clearInterval(timer.current);
+    timer.current = null;
   };
 
+  useEffect(() => () => {
+    stopTimer();
+    webRec.current?.stream.getTracks().forEach((t) => t.stop());
+    nativeRec.current?.stopAndUnloadAsync().catch(() => {});
+  }, []);
+
   const startRecording = useCallback(async (): Promise<boolean> => {
+    setError(null);
     try {
       if (Platform.OS === 'web') {
-        // Web audio recording via MediaRecorder
-        return false;
+        if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+          setError('Voice notes are not supported in this browser.');
+          return false;
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find((t) =>
+          MediaRecorder.isTypeSupported(t)
+        );
+        const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+        const chunks: Blob[] = [];
+        recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+        recorder.start(250);
+        webRec.current = { recorder, chunks, stream };
+      } else {
+        const permission = await Audio.requestPermissionsAsync();
+        if (!permission.granted) {
+          setError('Allow microphone access to send voice notes.');
+          return false;
+        }
+        await Audio.setAudioModeAsync({ ...PLAYBACK_MODE, allowsRecordingIOS: true });
+        const { recording } = await Audio.Recording.createAsync(Audio.RecordingOptionsPresets.HIGH_QUALITY);
+        nativeRec.current = recording;
       }
-      const permission = await Audio.requestPermissionsAsync();
-      if (!permission.granted) return false;
-
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
-        staysActiveInBackground: false,
-        interruptionModeIOS: InterruptionModeIOS.DoNotMix,
-        interruptionModeAndroid: InterruptionModeAndroid.DoNotMix,
-        shouldDuckAndroid: true,
-      });
-
-      const { recording } = await Audio.Recording.createAsync(
-        Audio.RecordingOptionsPresets.HIGH_QUALITY
-      );
-      recordingRef.current = recording;
-      setRecordState('recording');
+      startedAt.current = Date.now();
       setRecordSeconds(0);
-      timerRef.current = setInterval(() => {
-        setRecordSeconds((s) => s + 1);
-      }, 1000);
+      setRecordState('recording');
+      timer.current = setInterval(() => {
+        setRecordSeconds(Math.floor((Date.now() - startedAt.current) / 1000));
+      }, 250);
       return true;
     } catch {
+      setError(Platform.OS === 'web' ? 'Microphone permission was blocked.' : 'Could not start recording.');
+      setRecordState('idle');
       return false;
     }
   }, []);
 
-  const stopRecording = useCallback(async (): Promise<{ uri: string; duration: number } | null> => {
+  const finish = useCallback(async (keep: boolean): Promise<RecordingResult | null> => {
     stopTimer();
-    if (!recordingRef.current) return null;
-    try {
-      await recordingRef.current.stopAndUnloadAsync();
-      const uri = recordingRef.current.getURI();
-      const duration = recordSeconds;
-      setRecordState('stopped');
-      setRecordSeconds(0);
-      recordingRef.current = null;
-      if (!uri) return null;
-      return { uri, duration };
-    } catch {
-      recordingRef.current = null;
-      setRecordState('idle');
-      return null;
-    }
-  }, [recordSeconds]);
-
-  const cancelRecording = useCallback(async () => {
-    stopTimer();
-    if (!recordingRef.current) {
-      setRecordState('idle');
-      return;
-    }
-    try {
-      await recordingRef.current.stopAndUnloadAsync();
-    } catch {
-      // ignore
-    }
-    recordingRef.current = null;
+    const duration = Math.max(1, Math.round((Date.now() - startedAt.current) / 1000));
     setRecordState('idle');
     setRecordSeconds(0);
-  }, []);
 
-  const uploadAudio = useCallback(async (uri: string, familyId: string): Promise<string | null> => {
-    const filename = `voice/${familyId}/${Date.now()}.m4a`;
-    const file = {
-      uri: Platform.OS === 'web' ? uri : uri,
-      type: 'audio/m4a',
-      name: filename,
-    } as unknown as File;
-    const { data, error } = await supabase.storage
-      .from('family-media')
-      .upload(filename, file, { contentType: 'audio/m4a' });
-    if (error) return null;
-    return data.path;
+    if (Platform.OS === 'web') {
+      const rec = webRec.current;
+      webRec.current = null;
+      if (!rec) return null;
+      const done = new Promise<void>((resolve) => {
+        rec.recorder.onstop = () => resolve();
+      });
+      if (rec.recorder.state !== 'inactive') rec.recorder.stop();
+      await done;
+      rec.stream.getTracks().forEach((t) => t.stop());
+      if (!keep || rec.chunks.length === 0) return null;
+      const type = (rec.recorder.mimeType || 'audio/webm').split(';')[0];
+      const blob = new Blob(rec.chunks, { type });
+      return { uri: URL.createObjectURL(blob), duration, mimeType: type };
+    }
+
+    const rec = nativeRec.current;
+    nativeRec.current = null;
+    if (!rec) return null;
+    try {
+      await rec.stopAndUnloadAsync();
+    } catch {
+      // already stopped
+    }
+    await Audio.setAudioModeAsync(PLAYBACK_MODE).catch(() => {});
+    const uri = rec.getURI();
+    if (!keep || !uri) return null;
+    return { uri, duration, mimeType: 'audio/mp4' };
   }, []);
 
   return {
     recordState,
     recordSeconds,
+    error,
     startRecording,
-    stopRecording,
-    cancelRecording,
-    uploadAudio,
+    stopRecording: () => finish(true),
+    cancelRecording: () => finish(false),
   };
 }
 
+/** Plays one voice note at a time; `progress` is 0..1 for the playing message. */
 export function useAudioPlayer() {
   const [playingId, setPlayingId] = useState<string | null>(null);
+  const [loadingId, setLoadingId] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
-  const soundRef = useRef<typeof Audio.Sound.prototype | null>(null);
-  const progressTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  const playFromPath = useCallback(async (path: string, messageId: string) => {
-    try {
-      // Get public URL from storage
-      const { data } = supabase.storage.from('family-media').getPublicUrl(path);
-      if (!data?.publicUrl) return;
-
-      if (soundRef.current) {
-        await soundRef.current.unloadAsync();
-        soundRef.current = null;
-      }
-
-      const { sound } = await Audio.Sound.createAsync(
-        { uri: data.publicUrl },
-        { shouldPlay: true }
-      );
-      soundRef.current = sound;
-      setPlayingId(messageId);
-      setProgress(0);
-
-      progressTimerRef.current = setInterval(async () => {
-        const status = await sound.getStatusAsync();
-        if (status.isLoaded) {
-          const pct = (status.positionMillis / (status.durationMillis || 1)) * 100;
-          setProgress(pct);
-          if (status.didJustFinish) {
-            clearInterval(progressTimerRef.current!);
-            setPlayingId(null);
-            setProgress(0);
-          }
-        }
-      }, 100);
-
-      sound.setOnPlaybackStatusUpdate((status) => {
-        if (status.isLoaded && status.didJustFinish) {
-          setPlayingId(null);
-          setProgress(0);
-          if (progressTimerRef.current) {
-            clearInterval(progressTimerRef.current);
-            progressTimerRef.current = null;
-          }
-        }
-      });
-    } catch {
-      // silent
-    }
-  }, []);
+  const nativeSound = useRef<Audio.Sound | null>(null);
+  const webAudio = useRef<HTMLAudioElement | null>(null);
 
   const stop = useCallback(async () => {
-    if (soundRef.current) {
-      await soundRef.current.unloadAsync();
-      soundRef.current = null;
+    if (webAudio.current) {
+      webAudio.current.pause();
+      webAudio.current = null;
     }
-    if (progressTimerRef.current) {
-      clearInterval(progressTimerRef.current);
-      progressTimerRef.current = null;
+    if (nativeSound.current) {
+      const s = nativeSound.current;
+      nativeSound.current = null;
+      await s.unloadAsync().catch(() => {});
     }
     setPlayingId(null);
     setProgress(0);
   }, []);
 
-  return { playingId, progress, playFromPath, stop };
+  useEffect(() => () => {
+    stop();
+  }, [stop]);
+
+  /** `source` is a storage path, or a local URI (blob:/file:) for a note still uploading. */
+  const toggle = useCallback(
+    async (id: string, source: string) => {
+      if (playingId === id) {
+        await stop();
+        return;
+      }
+      await stop();
+      setLoadingId(id);
+      const isLocal = /^(blob:|file:|data:)/.test(source);
+      const url = isLocal ? source : await getMediaUrl(source);
+      if (!url) {
+        setLoadingId(null);
+        return;
+      }
+      try {
+        if (Platform.OS === 'web') {
+          const el = new window.Audio(url);
+          webAudio.current = el;
+          el.ontimeupdate = () => el.duration && setProgress(el.currentTime / el.duration);
+          el.onended = () => {
+            webAudio.current = null;
+            setPlayingId(null);
+            setProgress(0);
+          };
+          await el.play();
+        } else {
+          await Audio.setAudioModeAsync(PLAYBACK_MODE).catch(() => {});
+          const { sound } = await Audio.Sound.createAsync({ uri: url }, { shouldPlay: true, progressUpdateIntervalMillis: 100 });
+          nativeSound.current = sound;
+          sound.setOnPlaybackStatusUpdate((st) => {
+            if (!st.isLoaded) return;
+            if (st.durationMillis) setProgress(st.positionMillis / st.durationMillis);
+            if (st.didJustFinish) {
+              sound.unloadAsync().catch(() => {});
+              nativeSound.current = null;
+              setPlayingId(null);
+              setProgress(0);
+            }
+          });
+        }
+        setPlayingId(id);
+      } catch {
+        setPlayingId(null);
+      } finally {
+        setLoadingId(null);
+      }
+    },
+    [playingId, stop]
+  );
+
+  return { playingId, loadingId, progress, toggle, stop };
 }

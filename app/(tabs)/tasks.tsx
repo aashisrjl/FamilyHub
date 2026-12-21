@@ -22,7 +22,7 @@ import { Button } from '@/components/Button';
 import { ModalBase } from '@/components/ModalBase';
 import { EmptyState, LoadingState } from '@/components/States';
 import type { Task, Priority } from '@/lib/types';
-import { notifyTaskAction } from '@/lib/sound-notifications';
+import { notifyFamily } from '@/lib/push-notifications';
 import { ModeSwitch } from '@/components/ModeSwitch';
 import { useAppMode } from '@/lib/mode-store';
 import { TaskCalendar } from '@/components/TaskCalendar';
@@ -183,7 +183,16 @@ export default function TasksScreen() {
 
     if (newCompleted) {
       setCelebrating(task.id);
-      notifyTaskAction('completed', task.title, profile?.display_name);
+      // Let whoever created a family task know it's done (no sound here).
+      if (task.family_id && task.user_id !== user?.id) {
+        notifyFamily({
+          title: 'Task done ✓',
+          body: `${profile?.display_name ?? 'Someone'} completed "${task.title}"`,
+          kind: 'task',
+          targetIds: [task.user_id],
+          data: { type: 'task', taskId: task.id },
+        });
+      }
       setTimeout(() => setCelebrating(null), 2000);
     }
   };
@@ -277,7 +286,16 @@ export default function TasksScreen() {
       setTaskError(error.message);
     } else {
       setShowAddModal(false);
-      notifyTaskAction('created', title.trim(), profile?.display_name);
+      // Family task: tell the assignee, or everyone if it's for all (no sound here).
+      if (tab === 'shared' && family && assigneeId !== user.id) {
+        notifyFamily({
+          title: assigneeId ? 'New task for you' : 'New family task',
+          body: `${profile?.display_name ?? 'Someone'}: ${title.trim()}`,
+          kind: 'task',
+          targetIds: assigneeId ? [assigneeId] : undefined,
+          data: { type: 'task' },
+        });
+      }
       setTitle('');
       setPriority('medium');
       setAssigneeId(null);

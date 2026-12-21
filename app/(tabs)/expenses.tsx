@@ -12,7 +12,7 @@ import {
 } from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import * as Haptics from 'expo-haptics';
-import { Plus, ChevronLeft, ChevronRight, Trash2, Wallet, Users, User as UserIcon, TrendingUp, TrendingDown, Target, Pencil } from 'lucide-react-native';
+import { Plus, ChevronLeft, ChevronRight, Trash2, Wallet, Users, User as UserIcon, TrendingUp, TrendingDown, Target, Pencil, X } from 'lucide-react-native';
 import { useAuthStore } from '@/lib/auth-store';
 import { useFamilyStore } from '@/lib/family-store';
 import { colors, typography, radius, spacing } from '@/lib/theme';
@@ -134,19 +134,43 @@ export default function ExpensesScreen() {
   const periodItems = period === 'daily' ? dayItems : monthItems;
   const periodTotal = period === 'daily' ? dayTotal : monthTotal;
 
+  // Inspect one member's spending (family view): filters categories + transactions.
+  const [memberFilter, setMemberFilter] = useState<string | null>(null);
+  useEffect(() => {
+    if (effectiveScope !== 'family') setMemberFilter(null);
+  }, [effectiveScope]);
+  const viewItems = useMemo(
+    () => (memberFilter ? periodItems.filter((e) => e.user_id === memberFilter) : periodItems),
+    [periodItems, memberFilter]
+  );
+  const viewTotal = memberFilter ? sumAmounts(viewItems) : periodTotal;
+
   // Category breakdown
   const byCategory = useMemo(() => {
     const map = new Map<ExpenseCategory, number>();
-    periodItems.forEach((e) => map.set(e.category, (map.get(e.category) ?? 0) + Number(e.amount)));
+    viewItems.forEach((e) => map.set(e.category, (map.get(e.category) ?? 0) + Number(e.amount)));
     return [...map.entries()].sort((a, b) => b[1] - a[1]);
-  }, [periodItems]);
+  }, [viewItems]);
 
   // Member breakdown (family only)
   const byMember = useMemo(() => {
-    const map = new Map<string, number>();
-    periodItems.forEach((e) => map.set(e.user_id, (map.get(e.user_id) ?? 0) + Number(e.amount)));
-    return [...map.entries()].sort((a, b) => b[1] - a[1]);
-  }, [periodItems]);
+    const map = new Map<string, { total: number; count: number; cats: Map<ExpenseCategory, number> }>();
+    // Everyone in the family appears, even with nothing spent.
+    members.forEach((m) => map.set(m.id, { total: 0, count: 0, cats: new Map() }));
+    periodItems.forEach((e) => {
+      const row = map.get(e.user_id) ?? { total: 0, count: 0, cats: new Map() };
+      row.total += Number(e.amount);
+      row.count += 1;
+      row.cats.set(e.category, (row.cats.get(e.category) ?? 0) + Number(e.amount));
+      map.set(e.user_id, row);
+    });
+    return [...map.entries()]
+      .map(([uid, r]) => {
+        const top = [...r.cats.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+        return { uid, total: r.total, count: r.count, top };
+      })
+      .sort((a, b) => b.total - a.total);
+  }, [periodItems, members]);
 
   // Day bars for the month
   const dailyBars = useMemo(() => {
@@ -162,7 +186,7 @@ export default function ExpensesScreen() {
   // Group list by day
   const grouped = useMemo(() => {
     const groups: { key: string; items: Expense[]; total: number }[] = [];
-    periodItems.forEach((e) => {
+    viewItems.forEach((e) => {
       let g = groups.find((x) => x.key === e.spent_on);
       if (!g) {
         g = { key: e.spent_on, items: [], total: 0 };
@@ -172,7 +196,7 @@ export default function ExpensesScreen() {
       g.total += Number(e.amount);
     });
     return groups;
-  }, [periodItems]);
+  }, [viewItems]);
 
   const memberName = (id: string) =>
     id === user?.id ? 'You' : members.find((m) => m.id === id)?.display_name ?? 'Member';
@@ -516,13 +540,16 @@ export default function ExpensesScreen() {
         {byCategory.length > 0 && (
           <View style={styles.card}>
             <View style={styles.cardHeader}>
-              <Text style={styles.cardTitle}>By category</Text>
+              <Text style={styles.cardTitle}>
+                {memberFilter ? `${memberName(memberFilter)} · by category` : 'By category'}
+              </Text>
               <Text style={styles.cardMeta}>{byCategory.length} categories</Text>
             </View>
             {byCategory.map(([cat, total]) => {
               const meta = categoryMeta[cat] ?? categoryMeta.other;
-              const pct = periodTotal > 0 ? (total / periodTotal) * 100 : 0;
-              const catLimit = period === 'monthly' ? catBudgets.get(cat) : undefined;
+              const pct = viewTotal > 0 ? (total / viewTotal) * 100 : 0;
+              // Budgets are for the whole family, so hide them while inspecting one member.
+              const catLimit = period === 'monthly' && !memberFilter ? catBudgets.get(cat) : undefined;
               const catLvl = catLimit ? budgetLevel(total, catLimit) : 'ok';
               const barPct = catLimit ? Math.min(100, (total / catLimit) * 100) : pct;
               return (
@@ -556,24 +583,58 @@ export default function ExpensesScreen() {
           </View>
         )}
 
-        {/* Members */}
-        {effectiveScope === 'family' && byMember.length > 1 && (
+        {/* Members: who spent what, tap to inspect */}
+        {effectiveScope === 'family' && members.length > 1 && (
           <View style={styles.card}>
             <View style={styles.cardHeader}>
-              <Text style={styles.cardTitle}>Who spent</Text>
+              <Text style={styles.cardTitle}>Spending by member</Text>
+              <Text style={styles.cardMeta}>{memberFilter ? 'Tap again to show all' : 'Tap to inspect'}</Text>
             </View>
-            {byMember.map(([uid, total]) => (
-              <View key={uid} style={styles.memberRow}>
-                <Avatar name={memberName(uid)} size={30} colorIndex={colorIndexFor(uid)} />
-                <Text style={styles.memberName}>{memberName(uid)}</Text>
-                <Text style={styles.memberAmount}>{formatMoney(total)}</Text>
-              </View>
-            ))}
+            {byMember.map(({ uid, total, count, top }) => {
+              const share = periodTotal > 0 ? (total / periodTotal) * 100 : 0;
+              const selected = memberFilter === uid;
+              const dimmed = !!memberFilter && !selected;
+              const topMeta = top ? categoryMeta[top] ?? categoryMeta.other : null;
+              return (
+                <TouchableOpacity
+                  key={uid}
+                  activeOpacity={0.7}
+                  onPress={() => setMemberFilter(selected ? null : uid)}
+                  style={[styles.memberRow, selected && styles.memberRowActive, dimmed && styles.memberRowDim]}
+                >
+                  <Avatar name={memberName(uid)} size={36} colorIndex={colorIndexFor(uid)} />
+                  <View style={styles.memberInfo}>
+                    <View style={styles.memberTop}>
+                      <Text style={styles.memberName} numberOfLines={1}>{memberName(uid)}</Text>
+                      <Text style={styles.memberAmount}>{formatMoney(total)}</Text>
+                    </View>
+                    <View style={styles.memberTrack}>
+                      <View style={[styles.memberFill, { width: `${Math.min(100, share)}%` }]} />
+                    </View>
+                    <Text style={styles.memberMeta} numberOfLines={1}>
+                      {count === 0
+                        ? 'No expenses'
+                        : `${Math.round(share)}% · ${count} expense${count === 1 ? '' : 's'}${topMeta ? ` · mostly ${topMeta.label.toLowerCase()}` : ''}`}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
           </View>
         )}
 
         {/* Transactions */}
-        <Text style={styles.sectionTitle}>Transactions</Text>
+        <View style={styles.txHeader}>
+          <Text style={styles.sectionTitle}>Transactions</Text>
+          {memberFilter && (
+            <TouchableOpacity style={styles.filterChip} onPress={() => setMemberFilter(null)}>
+              <Text style={styles.filterChipText}>
+                {memberName(memberFilter)} · {formatMoney(viewTotal)}
+              </Text>
+              <X size={14} color={colors.primary[700]} strokeWidth={2.5} />
+            </TouchableOpacity>
+          )}
+        </View>
         {loading && !expenses.length ? (
           <LoadingState label="Loading expenses..." />
         ) : grouped.length === 0 ? (
@@ -954,9 +1015,35 @@ const styles = StyleSheet.create({
   catPct: { width: 36, textAlign: 'right', fontSize: 12, fontFamily: typography.fontFamilyMedium, color: colors.neutral[500] },
   track: { height: 6, borderRadius: 3, backgroundColor: colors.neutral[100], overflow: 'hidden' },
   fill: { height: '100%', borderRadius: 3 },
-  memberRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm + 4, paddingVertical: 6 },
+  memberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm + 4,
+    paddingVertical: 8,
+    paddingHorizontal: 8,
+    marginHorizontal: -8,
+    borderRadius: radius.md,
+  },
+  memberRowActive: { backgroundColor: colors.primary[50] },
+  memberRowDim: { opacity: 0.45 },
+  memberInfo: { flex: 1, gap: 4 },
+  memberTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   memberName: { flex: 1, fontSize: 14, fontFamily: typography.fontFamilyMedium, color: colors.neutral[800] },
   memberAmount: { fontSize: 14, fontFamily: typography.fontFamilyBold, color: colors.neutral[900] },
+  memberTrack: { height: 5, borderRadius: 3, backgroundColor: colors.neutral[100], overflow: 'hidden' },
+  memberFill: { height: 5, borderRadius: 3, backgroundColor: colors.primary[500] },
+  memberMeta: { fontSize: 12, fontFamily: typography.fontFamilyRegular, color: colors.neutral[500] },
+  txHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  filterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.primary[50],
+    borderRadius: 14,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  filterChipText: { fontSize: 12, fontFamily: typography.fontFamilyBold, color: colors.primary[700] },
   sectionTitle: {
     fontSize: 18,
     fontFamily: typography.fontFamilyBold,
