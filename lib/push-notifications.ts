@@ -11,7 +11,7 @@ if (Platform.OS !== 'web') {
       handleNotification: async (n) => {
         // Only emergencies make a sound while the app is open; everything else is a quiet banner.
         const kind = (n.request.content.data as { kind?: string } | undefined)?.kind;
-        const urgent = kind === 'sos' || kind === 'ring';
+        const urgent = kind === 'sos' || kind === 'ring' || kind === 'timer';
         // Chat messages are already shown in the open app (badge + live list).
         const inAppOnly = kind === 'message';
         return {

@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { Stack, useRouter, useSegments, SplashScreen } from 'expo-router';
+import { useTimerWatcher } from '@/lib/timer-watcher';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
 import {
@@ -16,6 +17,7 @@ export default function RootLayout() {
   useFrameworkReady();
   const router = useRouter();
   const segments = useSegments();
+  useTimerWatcher();
   const { init, session, loading } = useAuthStore();
 
   const [fontsLoaded, fontError] = useFonts({
@@ -52,6 +54,7 @@ export default function RootLayout() {
       <Stack screenOptions={{ headerShown: false }}>
         <Stack.Screen name="auth" />
         <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="timer" options={{ animation: 'slide_from_bottom' }} />
         <Stack.Screen name="+not-found" />
       </Stack>
       <StatusBar style="auto" />

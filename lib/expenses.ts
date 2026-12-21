@@ -19,6 +19,22 @@ export const CURRENCY = 'Rs.';
 
 export type ExpenseScope = 'family' | 'personal';
 
+/**
+ * Which expenses a view shows.
+ * - family: everything recorded in the family.
+ * - personal: everything *you* paid — your private expenses plus your share
+ *   you recorded in the family (it's still your money).
+ */
+export function inScope(
+  e: { family_id: string | null; user_id: string },
+  scope: ExpenseScope,
+  userId: string | null | undefined,
+  familyId: string | null
+): boolean {
+  if (scope === 'family') return !!familyId && e.family_id === familyId;
+  return !!userId && e.user_id === userId && (e.family_id === null || e.family_id === familyId);
+}
+
 export const categoryMeta: Record<
   ExpenseCategory,
   { label: string; color: string; bg: string; Icon: typeof Utensils }

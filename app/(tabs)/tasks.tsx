@@ -10,7 +10,8 @@ import {
   Alert,
   ScrollView,
 } from 'react-native';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { TimerPill } from '@/components/TimerPill';
 import { useAuthStore } from '@/lib/auth-store';
 import { useFamilyStore } from '@/lib/family-store';
 import { supabase } from '@/lib/supabase';
@@ -43,6 +44,7 @@ import {
   Inbox,
   LayoutList,
   CalendarDays,
+  Timer,
 } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
 
@@ -59,6 +61,7 @@ export default function TasksScreen() {
   const { user, profile } = useAuthStore();
   const { family, members, subscribe } = useFamilyStore();
   const params = useLocalSearchParams<{ tab?: string; add?: string }>();
+  const router = useRouter();
   const [mode, setMode] = useAppMode(!!family);
   const tab: TaskTab = mode === 'family' ? 'shared' : 'personal';
   const setTab = (t: TaskTab) => setMode(t === 'shared' ? 'family' : 'personal');
@@ -409,6 +412,16 @@ export default function TasksScreen() {
             </View>
           )}
         </TouchableOpacity>
+        {!item.completed && (
+          <TouchableOpacity
+            onPress={() => router.push({ pathname: '/timer', params: { taskId: item.id, title: item.title } })}
+            style={styles.deleteBtn}
+            hitSlop={8}
+            accessibilityLabel="Start a timer for this task"
+          >
+            <Timer size={18} color={colors.neutral[400]} strokeWidth={2} />
+          </TouchableOpacity>
+        )}
         <TouchableOpacity onPress={() => confirmDeleteTask(item)} style={styles.deleteBtn} hitSlop={8}>
           <Trash2 size={18} color={colors.neutral[400]} strokeWidth={2} />
         </TouchableOpacity>
@@ -425,6 +438,7 @@ export default function TasksScreen() {
           <Text style={styles.screenTitle}>Tasks</Text>
         </View>
         <View style={styles.headerActions}>
+          <TimerPill />
           <View style={styles.viewToggle}>
             <TouchableOpacity
               style={[styles.viewBtn, view === 'list' && styles.viewBtnActive]}

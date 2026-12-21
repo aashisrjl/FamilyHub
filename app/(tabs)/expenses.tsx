@@ -16,7 +16,7 @@ import { Plus, ChevronLeft, ChevronRight, Trash2, Wallet, Users, User as UserIco
 import { useAuthStore } from '@/lib/auth-store';
 import { useFamilyStore } from '@/lib/family-store';
 import { colors, typography, radius, spacing } from '@/lib/theme';
-import {
+import { inScope,
   useExpenseStore,
   categoryMeta,
   categoryOrder,
@@ -100,9 +100,9 @@ export default function ExpensesScreen() {
   const scoped = useMemo(
     () =>
       expenses.filter((e) =>
-        effectiveScope === 'family' ? e.family_id === familyId && !!familyId : e.family_id === null
+        inScope(e, effectiveScope, user?.id, familyId)
       ),
-    [expenses, effectiveScope, familyId]
+    [expenses, effectiveScope, familyId, user?.id]
   );
 
   const { start, end, days } = monthRange(cursor);
@@ -278,22 +278,24 @@ export default function ExpensesScreen() {
   const warnIfOverBudget = (scopeSaved: ExpenseScope, dateKeySaved: string, cat: ExpenseCategory) => {
     const all = useExpenseStore.getState().expenses;
     const r = monthRange(fromDateKey(dateKeySaved));
-    const inScope = all.filter(
-      (e) =>
-        (scopeSaved === 'family' ? e.family_id === familyId : e.family_id === null) &&
-        e.spent_on >= r.start &&
-        e.spent_on <= r.end
-    );
-    const b = budgetsFor(useExpenseStore.getState().budgets, scopeSaved, familyId);
     const checks: { label: string; spent: number; limit: number }[] = [];
-    if (b.overall) checks.push({ label: 'monthly', spent: sumAmounts(inScope), limit: b.overall.amount });
-    const catLimit = b.byCategory.get(cat);
-    if (catLimit)
-      checks.push({
-        label: categoryMeta[cat].label,
-        spent: sumAmounts(inScope.filter((e) => e.category === cat)),
-        limit: catLimit,
-      });
+    // A family expense you paid also counts toward your personal budget.
+    const scopes: ExpenseScope[] = scopeSaved === 'family' ? ['family', 'personal'] : ['personal'];
+    scopes.forEach((sc) => {
+      const items = all.filter(
+        (e) => inScope(e, sc, user?.id, familyId) && e.spent_on >= r.start && e.spent_on <= r.end
+      );
+      const b = budgetsFor(useExpenseStore.getState().budgets, sc, familyId);
+      const prefix = scopes.length > 1 ? `${sc} ` : '';
+      if (b.overall) checks.push({ label: `${prefix}monthly`, spent: sumAmounts(items), limit: b.overall.amount });
+      const catLimit = b.byCategory.get(cat);
+      if (catLimit)
+        checks.push({
+          label: `${prefix}${categoryMeta[cat].label}`,
+          spent: sumAmounts(items.filter((e) => e.category === cat)),
+          limit: catLimit,
+        });
+    });
     const worst = checks
       .map((c) => ({ ...c, lvl: budgetLevel(c.spent, c.limit) }))
       .filter((c) => c.lvl !== 'ok')
@@ -673,7 +675,11 @@ export default function ExpensesScreen() {
                         </Text>
                         <Text style={styles.txSub} numberOfLines={1}>
                           {meta.label}
-                          {effectiveScope === 'family' ? ` · ${memberName(e.user_id)}` : ''}
+                          {effectiveScope === 'family'
+                            ? ` · ${memberName(e.user_id)}`
+                            : e.family_id
+                            ? ' · Family'
+                            : ''}
                         </Text>
                       </View>
                       <Text style={styles.txAmount}>{formatMoney(e.amount)}</Text>

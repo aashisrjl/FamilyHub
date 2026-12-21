@@ -21,7 +21,7 @@ import { useFamilyStore } from '@/lib/family-store';
 import { supabase } from '@/lib/supabase';
 import { colors, typography, radius, spacing, priorityColors } from '@/lib/theme';
 import { formatDueDate } from '@/lib/helpers';
-import {
+import { inScope,
   useExpenseStore,
   categoryMeta,
   formatMoney,
@@ -102,7 +102,8 @@ export default function HomeScreen() {
     () => expenses.filter((e) => e.spent_on >= start && e.spent_on <= end),
     [expenses, start, end]
   );
-  const modeMonth = thisMonth.filter((e) => (isFamily ? !!e.family_id : !e.family_id));
+  // Personal = everything you paid, including your family expenses.
+  const modeMonth = thisMonth.filter((e) => inScope(e, isFamily ? 'family' : 'personal', user?.id, familyId));
   const monthTotal = sumAmounts(modeMonth);
   const todayTotal = sumAmounts(modeMonth.filter((e) => e.spent_on === todayKey));
   const weekStart = new Date(today);
@@ -345,7 +346,7 @@ export default function HomeScreen() {
                     {e.note || meta.label}
                   </Text>
                   <Text style={styles.metaText} numberOfLines={1}>
-                    {formatDayLabel(e.spent_on)} · {e.family_id ? memberName(e.user_id) : (categoryMeta[e.category] ?? categoryMeta.other).label}
+                    {formatDayLabel(e.spent_on)} · {e.family_id ? (isFamily ? memberName(e.user_id) : 'Family') : (categoryMeta[e.category] ?? categoryMeta.other).label}
                   </Text>
                 </View>
                 <Text style={styles.txAmount}>{formatMoney(e.amount)}</Text>
