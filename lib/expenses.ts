@@ -134,6 +134,8 @@ interface ExpenseState {
   }) => Promise<{ error: string | null }>;
 }
 
+const expenseChannels = new Map<string, { channel: ReturnType<typeof supabase.channel>; count: number }>();
+
 export const useExpenseStore = create<ExpenseState>((set, get) => ({
   expenses: [],
   loadedRange: null,
@@ -271,17 +273,35 @@ export const useExpenseStore = create<ExpenseState>((set, get) => ({
   },
 
   subscribe: (userId, familyId) => {
-    const channel = supabase
-      .channel(`expenses-${userId}-${familyId ?? 'solo'}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, () => {
-        get().load(userId, familyId, get().month);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'budgets' }, () => {
-        get().loadBudgets(userId, familyId);
-      })
-      .subscribe();
+    // Home and Expenses both subscribe; share one channel per key, since
+    // supabase.channel(name) returns the existing (already subscribed) channel.
+    const key = `expenses-${userId}-${familyId ?? 'solo'}`;
+    let entry = expenseChannels.get(key);
+    if (!entry) {
+      const channel = supabase
+        .channel(key)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, () => {
+          get().load(userId, familyId, get().month);
+        })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'budgets' }, () => {
+          get().loadBudgets(userId, familyId);
+        })
+        .subscribe();
+      entry = { channel, count: 0 };
+      expenseChannels.set(key, entry);
+    }
+    entry.count += 1;
+    let released = false;
     return () => {
-      supabase.removeChannel(channel);
+      if (released) return;
+      released = true;
+      const current = expenseChannels.get(key);
+      if (!current) return;
+      current.count -= 1;
+      if (current.count <= 0) {
+        expenseChannels.delete(key);
+        supabase.removeChannel(current.channel);
+      }
     };
   },
 }));
