@@ -36,3 +36,6 @@ yarn-error.*
 
 # Supabase CLI local state
 supabase/.temp/
+
+# Firebase config (provided to EAS builds as the GOOGLE_SERVICES_JSON file variable)
+google-services.json

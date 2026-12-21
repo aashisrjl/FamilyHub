@@ -66,6 +66,13 @@
             "backgroundColor": "#ffffff"
           }
         }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#1a6bb0",
+          "defaultChannel": "familyhub-updates"
+        }
       ]
     ],
     "experiments": {
