@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { Platform } from 'react-native';
 import { supabase } from './supabase';
 import type { Session, User } from '@supabase/supabase-js';
 import type { Profile } from './types';
@@ -26,44 +27,41 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   error: null,
 
   init: async () => {
-    // If returning from OAuth redirect with access_token in URL hash
-    if (typeof window !== 'undefined' && window.location.hash.includes('access_token=')) {
-      try {
-        const hashParams = new URLSearchParams(window.location.hash.substring(1));
-        const accessToken = hashParams.get('access_token');
-        const refreshToken = hashParams.get('refresh_token');
-
-        if (accessToken && refreshToken) {
-          const { data } = await supabase.auth.setSession({
-            access_token: accessToken,
-            refresh_token: refreshToken,
-          });
-
-          if (data.session) {
-            set({ session: data.session, user: data.session.user, loading: false });
-            await get().refreshProfile();
-            window.history.replaceState(null, '', window.location.pathname);
-          }
-        }
-      } catch {
-        // silent fallback
-      }
-    }
-
-    const { data } = await supabase.auth.getSession();
-    set({ session: data.session, user: data.session?.user ?? null, loading: false });
-    if (data.session?.user) {
-      get().refreshProfile();
-    }
-
+    // Listen first, so a sign-in finished anywhere (Google return page,
+    // email form) always reaches the app. Supabase advises not to call it
+    // from inside this callback, so profile loading is deferred a tick.
     supabase.auth.onAuthStateChange((_event, session) => {
       set({ session, user: session?.user ?? null, loading: false });
       if (session?.user) {
-        get().refreshProfile();
+        setTimeout(() => get().refreshProfile(), 0);
       } else {
         set({ profile: null });
       }
     });
+
+    // Web only: returning from Google with #access_token=… in the address.
+    // (Phones have no window.location; touching it crashed sign-in there.)
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.hash?.includes('access_token=')) {
+      try {
+        const hashParams = new URLSearchParams(window.location.hash.substring(1));
+        const accessToken = hashParams.get('access_token');
+        const refreshToken = hashParams.get('refresh_token');
+        if (accessToken && refreshToken) {
+          await supabase.auth.setSession({ access_token: accessToken, refresh_token: refreshToken });
+          window.history.replaceState(null, '', window.location.pathname);
+        }
+      } catch {
+        // fall through to the stored session
+      }
+    }
+
+    try {
+      const { data } = await supabase.auth.getSession();
+      set({ session: data.session, user: data.session?.user ?? null, loading: false });
+      if (data.session?.user) get().refreshProfile();
+    } catch {
+      set({ loading: false });
+    }
   },
 
   refreshProfile: async () => {
