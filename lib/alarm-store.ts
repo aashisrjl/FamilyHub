@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { supabase } from './supabase';
 import { TONES, builtInTone, channelForTone, type ToneId } from './alarm-tones';
+import { comparePhotos, type MatchResult, type PhotoSignature } from './photo-signature';
 
 /**
  * Strict alarm clock. Everything lives on the phone (no internet needed):
@@ -42,6 +43,10 @@ export interface Alarm {
   tone?: ToneId;
   customToneUri?: string | null;
   customToneName?: string | null;
+  /** How it is stopped: type the keyword, or photograph the reference spot (personal only). */
+  mission?: 'keyword' | 'photo';
+  photoRef?: PhotoSignature | null;
+  photoPreview?: string | null;
 }
 
 export interface Ringing {
@@ -65,6 +70,9 @@ interface AlarmState {
   startRinging: (r: Ringing) => void;
   /** Returns false when the keyword is wrong. */
   stop: (typed: string) => Promise<boolean>;
+  /** Photo mission: stops the alarm if the photo matches the reference spot. */
+  stopWithPhoto: (shot: PhotoSignature) => Promise<MatchResult>;
+  finishRinging: () => Promise<void>;
   resync: () => Promise<void>;
 }
 
@@ -279,6 +287,9 @@ export const useAlarmStore = create<AlarmState>()(
           tone: input.tone ?? 'classic',
           customToneUri: input.tone === 'custom' ? input.customToneUri ?? null : null,
           customToneName: input.tone === 'custom' ? input.customToneName ?? null : null,
+          mission: input.mission === 'photo' && input.photoRef ? 'photo' : 'keyword',
+          photoRef: input.mission === 'photo' ? input.photoRef ?? null : null,
+          photoPreview: input.mission === 'photo' ? input.photoPreview ?? null : null,
         };
         set((s) => ({ alarms: [...s.alarms.filter((x) => x.id !== id && x.id !== existing?.id), alarm] }));
         await ensureAlarmPermission();
@@ -344,6 +355,22 @@ export const useAlarmStore = create<AlarmState>()(
         if (!r) return true;
         const alarm = get().alarms.find((a) => a.id === r.alarmId);
         if (alarm && typed !== alarm.keyword) return false;
+        await get().finishRinging();
+        return true;
+      },
+
+      stopWithPhoto: async (shot) => {
+        const r = get().ringing;
+        const alarm = r ? get().alarms.find((a) => a.id === r.alarmId) : null;
+        if (!r || !alarm?.photoRef) return { score: 0, match: false };
+        const result = comparePhotos(alarm.photoRef, shot);
+        if (result.match) await get().finishRinging();
+        return result;
+      },
+
+      finishRinging: async () => {
+        const r = get().ringing;
+        if (!r) return;
         const cutoff = Date.now() - 3 * 24 * 3600 * 1000;
         const stopped = Object.fromEntries(Object.entries(get().stopped).filter(([, at]) => at > cutoff));
         stopped[keyOf(r.alarmId, r.occurrence)] = Date.now();
@@ -358,7 +385,6 @@ export const useAlarmStore = create<AlarmState>()(
         await cancelAlarmNotifications((nid) => nid.startsWith(`alarm:${r.alarmId}:${r.occurrence}:`));
         await dismissShownAlarmNotifications();
         await get().resync();
-        return true;
       },
 
       /** Re-schedules every enabled alarm's upcoming rings (call on app open). */
@@ -382,7 +408,14 @@ export const useAlarmStore = create<AlarmState>()(
                   identifier: `alarm:${a.id}:${occ}:${m}`,
                   content: {
                     title: `⏰ ${describe(a)}${scopeOf(a) === 'family' ? ' · Family' : ''}`,
-                    body: m === 0 ? 'Open FamilyHub and type your keyword to stop it.' : `Still ringing (${m} min). Type your keyword to stop it.`,
+                    body:
+                      a.mission === 'photo'
+                        ? m === 0
+                          ? 'Open FamilyHub and photograph your spot to stop it.'
+                          : `Still ringing (${m} min). Photograph your spot to stop it.`
+                        : m === 0
+                        ? 'Open FamilyHub and type your keyword to stop it.'
+                        : `Still ringing (${m} min). Type your keyword to stop it.`,
                     // a custom file can't ring from a closed app: use Classic there
                     sound: builtInTone(a.tone).file,
                     priority: Notifications.AndroidNotificationPriority.MAX,

@@ -15,7 +15,9 @@ import { useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Audio } from 'expo-av';
 import * as Haptics from 'expo-haptics';
-import { AlarmClock, Lock } from 'lucide-react-native';
+import { AlarmClock, Camera, Lock } from 'lucide-react-native';
+import { ActivityIndicator, Image, TouchableOpacity } from 'react-native';
+import { photoSignature, takeMissionPhoto } from '@/lib/photo-match';
 import { typography } from '@/lib/theme';
 import { formatAlarmTime, KEYWORD_LENGTH, useAlarmStore } from '@/lib/alarm-store';
 import { playChime } from '@/lib/sound-notifications';
@@ -133,6 +135,35 @@ export default function AlarmRing() {
   }, [ringing, router]);
 
   const keyword = alarm?.keyword ?? '';
+  const photoMode = alarm?.mission === 'photo' && !!alarm.photoRef;
+  const [fails, setFails] = useState(0);
+  const [checking, setChecking] = useState(false);
+  const [lastScore, setLastScore] = useState<number | null>(null);
+  const [photoMsg, setPhotoMsg] = useState<string | null>(null);
+  const showKeyword = !photoMode || fails >= 3;
+
+  const snap = async () => {
+    setPhotoMsg(null);
+    try {
+      const uri = await takeMissionPhoto();
+      if (!uri) return;
+      setChecking(true);
+      const result = await useAlarmStore.getState().stopWithPhoto(await photoSignature(uri));
+      if (result.match) return;
+      setFails((f) => f + 1);
+      setLastScore(result.score);
+      setPhotoMsg(
+        result.reason === 'blank'
+          ? 'Too dark or blank. Turn on the light and photograph the spot.'
+          : 'Not the same spot yet. Stand where you took the reference and match the angle.'
+      );
+      if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    } catch (e) {
+      setPhotoMsg((e as Error)?.message ?? 'Could not check the photo.');
+    } finally {
+      setChecking(false);
+    }
+  };
 
   const onType = async (v: string) => {
     if (!keyword) return;
@@ -178,6 +209,36 @@ export default function AlarmRing() {
           {ringingFor > 0 && <Text style={styles.since}>Ringing for {ringingFor} min</Text>}
         </View>
 
+        {photoMode && (
+          <View style={styles.card}>
+            <View style={styles.cardHead}>
+              <Camera size={15} color={MUTED} />
+              <Text style={styles.cardTitle}>Photograph this spot to stop</Text>
+            </View>
+            <View style={styles.missionRow}>
+              {!!alarm?.photoPreview && <Image source={{ uri: alarm.photoPreview }} style={styles.refImg} />}
+              <View style={{ flex: 1, gap: 6 }}>
+                <Text style={styles.missionText}>Go to the place in this photo and take the same picture.</Text>
+                {lastScore != null && (
+                  <View style={styles.meter}>
+                    <View style={[styles.meterFill, { width: `${Math.round(Math.min(1, lastScore / 0.62) * 100)}%` }]} />
+                  </View>
+                )}
+                {lastScore != null && <Text style={styles.hint}>Match {Math.round(Math.min(1, lastScore / 0.62) * 100)}% · try {fails}/3</Text>}
+              </View>
+            </View>
+            <TouchableOpacity onPress={snap} disabled={checking} activeOpacity={0.85}>
+              <LinearGradient colors={['#FFC857', '#FF8A4C']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.snapBtn}>
+                {checking ? <ActivityIndicator color="#1A0E06" /> : <Camera size={20} color="#1A0E06" />}
+                <Text style={styles.snapText}>{checking ? 'Checking…' : 'Take photo'}</Text>
+              </LinearGradient>
+            </TouchableOpacity>
+            {!!photoMsg && <Text style={[styles.hint, { color: '#FFB4A8' }]}>{photoMsg}</Text>}
+            {fails >= 3 && <Text style={styles.hint}>Photo not matching? Your backup keyword is unlocked below.</Text>}
+          </View>
+        )}
+
+        {showKeyword && (
         <View style={styles.card}>
           <View style={styles.cardHead}>
             <Lock size={15} color={MUTED} />
@@ -200,7 +261,7 @@ export default function AlarmRing() {
             ref={inputRef}
             value={typed}
             onChangeText={onType}
-            autoFocus
+            autoFocus={!photoMode}
             autoCapitalize="none"
             autoCorrect={false}
             autoComplete="off"
@@ -211,7 +272,7 @@ export default function AlarmRing() {
             placeholder="Start typing…"
             placeholderTextColor="rgba(255,244,240,0.35)"
             style={[styles.input, wrong && styles.inputWrong]}
-            onBlur={() => setTimeout(() => inputRef.current?.focus(), 150)}
+            onBlur={() => !photoMode && setTimeout(() => inputRef.current?.focus(), 150)}
           />
           <Text style={[styles.hint, wrong && { color: '#FFB4A8' }]}>
             {wrong
@@ -219,6 +280,7 @@ export default function AlarmRing() {
               : `${typed.length}/${KEYWORD_LENGTH} · exact letters, capitals count, no pasting`}
           </Text>
         </View>
+        )}
       </KeyboardAvoidingView>
     </LinearGradient>
   );
@@ -273,5 +335,12 @@ const styles = StyleSheet.create({
     fontFamily: Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' }),
   },
   inputWrong: { borderWidth: 1.5, borderColor: '#FF8A80' },
+  missionRow: { flexDirection: 'row', gap: 12, alignItems: 'center' },
+  refImg: { width: 92, height: 92, borderRadius: 14 },
+  missionText: { color: INK, fontSize: 14, fontFamily: typography.fontFamilyMedium },
+  meter: { height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.12)', overflow: 'hidden' },
+  meterFill: { height: 6, borderRadius: 3, backgroundColor: '#FFC857' },
+  snapBtn: { height: 54, borderRadius: 16, flexDirection: 'row', gap: 10, alignItems: 'center', justifyContent: 'center' },
+  snapText: { color: '#1A0E06', fontSize: 16, fontFamily: typography.fontFamilyBold },
   hint: { color: MUTED, fontSize: 12, textAlign: 'center', fontFamily: typography.fontFamilyRegular },
 });

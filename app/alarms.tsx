@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
-import { AlarmClock, ChevronDown, ChevronLeft, ChevronUp, Dices, FolderOpen, KeyRound, Music, Pause, Play, Plus, Trash2, User, Users, WifiOff } from 'lucide-react-native';
+import { AlarmClock, ChevronDown, ChevronLeft, ChevronUp, Dices, Camera, FolderOpen, KeyRound, Music, Pause, Play, Plus, Trash2, User, Users, WifiOff } from 'lucide-react-native';
 import { typography } from '@/lib/theme';
 import {
   DAY_SHORT,
@@ -31,6 +31,9 @@ import {
 import { useAuthStore } from '@/lib/auth-store';
 import { TONES, pickCustomTone, toneSource, useTonePreview, type ToneId } from '@/lib/alarm-tones';
 import { useFamilyStore } from '@/lib/family-store';
+import { photoPreview, photoSignature, takeMissionPhoto } from '@/lib/photo-match';
+import type { PhotoSignature } from '@/lib/photo-signature';
+import { ActivityIndicator, Image } from 'react-native';
 
 const BG = ['#0B1020', '#121A33', '#1A1433'] as const;
 const ACCENT = '#FF8A4C';
@@ -179,6 +182,7 @@ export default function AlarmsScreen() {
                   {describeDays(a.days)}
                   {next ? ` · ${untilText(next)}` : ''}
                   {scopeOf(a) === 'family' ? ` · set by ${whoSet(a)}` : ''}
+                  {a.mission === 'photo' ? ' · 📷 photo' : ''}
                   {` · ♪ ${a.tone === 'custom' ? a.customToneName ?? 'My tone' : TONES.find((t) => t.id === (a.tone ?? 'classic'))?.name}`}
                 </Text>
               </View>
@@ -267,6 +271,30 @@ function AlarmEditor({
     alarm?.customToneUri ? { uri: alarm.customToneUri, name: alarm.customToneName ?? 'My tone' } : null
   );
   const preview = useTonePreview();
+  const [mission, setMission] = useState<'keyword' | 'photo'>(alarm?.mission ?? 'keyword');
+  const [photoRef, setPhotoRef] = useState<PhotoSignature | null>(alarm?.photoRef ?? null);
+  const [photoThumb, setPhotoThumb] = useState<string | null>(alarm?.photoPreview ?? null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  useEffect(() => {
+    if (scope === 'family' && mission === 'photo') setMission('keyword');
+  }, [scope, mission]);
+
+  const takeReference = async () => {
+    try {
+      const uri = await takeMissionPhoto();
+      if (!uri) return;
+      setPhotoBusy(true);
+      const sig = await photoSignature(uri);
+      if (sig.detail < 14) throw new Error('That photo is too dark or plain. Pick a spot with some detail (a sink, a door, a poster) and good light.');
+      setPhotoRef(sig);
+      setPhotoThumb(await photoPreview(uri));
+    } catch (e) {
+      showError(e);
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+  const photoOk = mission === 'keyword' || !!photoRef;
   // Your own file only lives on this phone, so family alarms use built-in tones.
   useEffect(() => {
     if (scope === 'family' && tone === 'custom') setTone('classic');
@@ -288,7 +316,7 @@ function AlarmEditor({
   const keyOk = validKeyword(keyword);
 
   const onSave = async () => {
-    if (!keyOk) return;
+    if (!keyOk || !photoOk) return;
     setBusy(true);
     try {
       preview.stop();
@@ -304,6 +332,9 @@ function AlarmEditor({
           tone,
           customToneUri: tone === 'custom' ? custom?.uri ?? null : null,
           customToneName: tone === 'custom' ? custom?.name ?? null : null,
+          mission,
+          photoRef: mission === 'photo' ? photoRef : null,
+          photoPreview: mission === 'photo' ? photoThumb : null,
         },
         { familyId, userId }
       );
@@ -417,9 +448,54 @@ function AlarmEditor({
             </View>
 
             <View>
+              <Text style={styles.fieldLabel}>Stop by</Text>
+              <View style={styles.scopeRow}>
+                {(['keyword', 'photo'] as const).map((m) => {
+                  const on = mission === m;
+                  const disabled = m === 'photo' && scope === 'family';
+                  const Icon = m === 'keyword' ? KeyRound : Camera;
+                  return (
+                    <TouchableOpacity
+                      key={m}
+                      disabled={disabled}
+                      onPress={() => setMission(m)}
+                      style={[styles.scopeBtn, on && styles.scopeOn, disabled && { opacity: 0.4 }]}
+                    >
+                      <Icon size={15} color={on ? '#1A0E06' : MUTED} />
+                      <Text style={[styles.scopeText, on && styles.scopeTextOn]}>{m === 'keyword' ? 'Keyword' : 'Photo mission'}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              {scope === 'family' && <Text style={styles.keyHint}>Photo mission is for personal alarms (each home has its own spot).</Text>}
+              {mission === 'photo' && (
+                <View style={styles.photoBox}>
+                  {photoThumb ? (
+                    <Image source={{ uri: photoThumb }} style={styles.photoThumb} />
+                  ) : (
+                    <View style={[styles.photoThumb, styles.photoEmpty]}>
+                      <Camera size={26} color={MUTED} />
+                    </View>
+                  )}
+                  <View style={{ flex: 1, gap: 8 }}>
+                    <Text style={styles.photoHelp}>
+                      Take a photo of a spot away from your bed (bathroom sink, front door). To stop the alarm you must photograph the same spot.
+                    </Text>
+                    <TouchableOpacity onPress={takeReference} disabled={photoBusy} style={styles.randomBtn}>
+                      {photoBusy ? <ActivityIndicator size="small" color={INK} /> : <Camera size={14} color={INK} />}
+                      <Text style={styles.randomText}>{photoRef ? 'Retake reference' : 'Take reference photo'}</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              )}
+            </View>
+
+            <View>
               <View style={styles.keyHead}>
                 <KeyRound size={14} color={ACCENT_2} />
-                <Text style={[styles.fieldLabel, { marginBottom: 0, flex: 1 }]}>Stop keyword ({KEYWORD_LENGTH} characters)</Text>
+                <Text style={[styles.fieldLabel, { marginBottom: 0, flex: 1 }]}>
+                  {mission === 'photo' ? 'Backup keyword' : 'Stop keyword'} ({KEYWORD_LENGTH} characters)
+                </Text>
                 <TouchableOpacity onPress={() => setKeyword(randomKeyword())} style={styles.randomBtn}>
                   <Dices size={14} color={INK} />
                   <Text style={styles.randomText}>Random</Text>
@@ -438,7 +514,9 @@ function AlarmEditor({
               />
               <Text style={[styles.keyHint, keyOk && { color: '#3DDC97' }]}>
                 {keyOk
-                  ? '✓ The alarm will keep ringing until these exact characters are typed.'
+                  ? mission === 'photo'
+                    ? '✓ Unlocks only after 3 photos that don\'t match.'
+                    : '✓ The alarm will keep ringing until these exact characters are typed.'
                   : `${keyword.length}/${KEYWORD_LENGTH}: needs exactly ${KEYWORD_LENGTH} characters, no spaces.`}
               </Text>
             </View>
@@ -447,7 +525,7 @@ function AlarmEditor({
               <TouchableOpacity onPress={onClose} style={styles.cancelBtn}>
                 <Text style={styles.cancelText}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={onSave} disabled={!keyOk || busy} style={{ flex: 1, opacity: keyOk && !busy ? 1 : 0.4 }}>
+              <TouchableOpacity onPress={onSave} disabled={!keyOk || !photoOk || busy} style={{ flex: 1, opacity: keyOk && photoOk && !busy ? 1 : 0.4 }}>
                 <LinearGradient colors={[ACCENT_2, ACCENT]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.saveBtn}>
                   <Text style={styles.saveText}>{busy ? 'Saving…' : 'Save alarm'}</Text>
                 </LinearGradient>
@@ -517,6 +595,10 @@ const styles = StyleSheet.create({
   tonePlay: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.08)' },
   customTone: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8, paddingHorizontal: 12, height: 44, borderRadius: 12, backgroundColor: FAINT },
   changeText: { color: ACCENT_2, fontFamily: typography.fontFamilyBold, fontSize: 12.5 },
+  photoBox: { flexDirection: 'row', gap: 12, marginTop: 10, padding: 10, borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.05)', alignItems: 'center' },
+  photoThumb: { width: 84, height: 84, borderRadius: 12 },
+  photoEmpty: { backgroundColor: FAINT, alignItems: 'center', justifyContent: 'center' },
+  photoHelp: { color: MUTED, fontSize: 12, fontFamily: typography.fontFamilyRegular },
   keyHint: { color: MUTED, fontSize: 12, fontFamily: typography.fontFamilyRegular, marginTop: 6 },
   sheetActions: { flexDirection: 'row', gap: 10, marginTop: 4 },
   cancelBtn: { paddingHorizontal: 20, height: 50, borderRadius: 16, alignItems: 'center', justifyContent: 'center', backgroundColor: FAINT },
