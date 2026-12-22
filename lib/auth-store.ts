@@ -69,36 +69,50 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   refreshProfile: async () => {
     const { user } = get();
     if (!user) return;
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', user.id)
-      .maybeSingle();
-    if (error) {
-      return;
-    }
-    if (!data) {
-      // Auto-create profile on first login (e.g. Google OAuth)
-      const meta = user.user_metadata as { display_name?: string; full_name?: string; name?: string; avatar_url?: string; picture?: string } | null;
-      const displayName = meta?.display_name ?? meta?.full_name ?? meta?.name ?? user.email?.split('@')[0] ?? 'Family Member';
-      const avatarUrl = meta?.avatar_url ?? meta?.picture ?? null;
-      const { data: newProfile } = await supabase
+
+    // A phone that just finished Google sign-in can drop the first requests:
+    // retry a few times instead of leaving the app without a profile.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, 800 * attempt));
+      if (get().user?.id !== user.id) return; // signed out / switched meanwhile
+
+      const { data, error } = await supabase
         .from('profiles')
-        .insert({ id: user.id, display_name: displayName, avatar_url: avatarUrl, email: user.email })
-        .select()
-        .single();
-      set({ profile: newProfile as Profile | null });
+        .select('*')
+        .eq('id', user.id)
+        .maybeSingle();
+      if (error) continue;
+
+      if (!data) {
+        // The server normally creates it; fall back to creating it here.
+        const meta = user.user_metadata as { display_name?: string; full_name?: string; name?: string; avatar_url?: string; picture?: string } | null;
+        const displayName = meta?.display_name ?? meta?.full_name ?? meta?.name ?? user.email?.split('@')[0] ?? 'Family Member';
+        const avatarUrl = meta?.avatar_url ?? meta?.picture ?? null;
+        const { data: newProfile, error: insertError } = await supabase
+          .from('profiles')
+          .upsert(
+            { id: user.id, display_name: displayName, avatar_url: avatarUrl, email: user.email },
+            { onConflict: 'id', ignoreDuplicates: true }
+          )
+          .select()
+          .maybeSingle();
+        if (insertError || !newProfile) continue; // re-read on the next attempt
+        set({ profile: newProfile as Profile });
+        registerForPushNotificationsAsync(user.id);
+        return;
+      }
+
+      // Auto-update email on profile if it was missing
+      if (!data.email && user.email) {
+        await supabase.from('profiles').update({ email: user.email }).eq('id', user.id);
+        data.email = user.email;
+      }
+
+      set({ profile: data as Profile, error: null });
+      registerForPushNotificationsAsync(user.id);
       return;
     }
-
-    // Auto-update email on profile if it was missing
-    if (!data.email && user.email) {
-      await supabase.from('profiles').update({ email: user.email }).eq('id', user.id);
-      data.email = user.email;
-    }
-
-    set({ profile: data as Profile });
-    registerForPushNotificationsAsync(user.id);
+    set({ error: 'Could not load your profile. Check your connection and reopen the app.' });
   },
 
   signInWithEmail: async (email, password) => {
@@ -126,7 +140,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     if (data.user) {
       await supabase
         .from('profiles')
-        .insert({ id: data.user.id, display_name: displayName, email: data.user.email });
+        .upsert(
+          { id: data.user.id, display_name: displayName, email: data.user.email },
+          { onConflict: 'id', ignoreDuplicates: true }
+        );
     }
     return { error: null };
   },
