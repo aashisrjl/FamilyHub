@@ -363,7 +363,7 @@ export default function HomeScreen() {
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.membersRow}>
             {members.map((m, idx) => (
               <TouchableOpacity key={m.id} style={styles.memberChip} onPress={() => router.push('/(tabs)/members')}>
-                <Avatar name={m.display_name} size={40} status={m.status} colorIndex={idx} />
+                <Avatar userId={m.id} name={m.display_name} size={40} status={m.status} colorIndex={idx} />
                 <Text style={styles.memberName} numberOfLines={1}>
                   {m.id === user?.id ? 'You' : m.display_name}
                 </Text>

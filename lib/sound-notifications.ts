@@ -3,23 +3,7 @@ import * as Speech from 'expo-speech';
 import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
 
-// Configure Expo Notification handler for native devices
-if (Platform.OS !== 'web') {
-  try {
-    Notifications.setNotificationHandler({
-      handleNotification: async () => ({
-        shouldShowAlert: true,
-        shouldShowBanner: true,
-        shouldShowList: true,
-        shouldPlaySound: true,
-        shouldSetBadge: true,
-        priority: Notifications.AndroidNotificationPriority.MAX,
-      }),
-    });
-  } catch {
-    // fallback if uninitialized
-  }
-}
+// The notification handler lives in push-notifications.ts (one handler for the app).
 
 let audioCtx: AudioContext | null = null;
 let alarmInterval: any = null;

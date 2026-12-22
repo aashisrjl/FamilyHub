@@ -1,4 +1,7 @@
-import { StyleSheet, View, Text, TouchableOpacity } from 'react-native';
+import { useState } from 'react';
+import { Image, StyleSheet, View, Text } from 'react-native';
+import { useAuthStore } from '@/lib/auth-store';
+import { useFamilyStore } from '@/lib/family-store';
 import { colors, typography, radius, spacing } from '@/lib/theme';
 import { getInitials } from '@/lib/helpers';
 import type { MemberStatus } from '@/lib/types';
@@ -9,6 +12,9 @@ interface AvatarProps {
   size?: number;
   status?: MemberStatus | null;
   colorIndex?: number;
+  /** Photo URL; if omitted, looked up from `userId` (you or a family member). */
+  uri?: string | null;
+  userId?: string | null;
 }
 
 const avatarColors = [
@@ -22,7 +28,17 @@ const avatarColors = [
   colors.accent[300],
 ];
 
-export function Avatar({ name, size = 44, status = null, colorIndex = 0 }: AvatarProps) {
+function useAvatarUrl(userId?: string | null) {
+  const mine = useAuthStore((s) => (userId && s.profile?.id === userId ? s.profile.avatar_url : null));
+  const member = useFamilyStore((s) => (userId ? s.members.find((m) => m.id === userId)?.avatar_url : null));
+  return mine ?? member ?? null;
+}
+
+export function Avatar({ name, size = 44, status = null, colorIndex = 0, uri, userId }: AvatarProps) {
+  const looked = useAvatarUrl(uri === undefined ? userId : null);
+  const photo = uri === undefined ? looked : uri;
+  const [failed, setFailed] = useState<string | null>(null);
+  const showPhoto = !!photo && failed !== photo;
   const bg = avatarColors[colorIndex % avatarColors.length];
   const initials = getInitials(name);
   const fontSize = size * 0.38;
@@ -36,7 +52,15 @@ export function Avatar({ name, size = 44, status = null, colorIndex = 0 }: Avata
           { width: size, height: size, borderRadius: size / 2, backgroundColor: bg },
         ]}
       >
-        <Text style={[styles.initials, { fontSize }]}>{initials}</Text>
+        {showPhoto ? (
+          <Image
+            source={{ uri: photo! }}
+            style={{ width: size, height: size, borderRadius: size / 2 }}
+            onError={() => setFailed(photo!)}
+          />
+        ) : (
+          <Text style={[styles.initials, { fontSize }]}>{initials}</Text>
+        )}
       </View>
       {sc && (
         <View
@@ -61,6 +85,7 @@ const styles = StyleSheet.create({
     position: 'relative',
   },
   avatar: {
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -604,7 +604,7 @@ export default function ExpensesScreen() {
                   onPress={() => setMemberFilter(selected ? null : uid)}
                   style={[styles.memberRow, selected && styles.memberRowActive, dimmed && styles.memberRowDim]}
                 >
-                  <Avatar name={memberName(uid)} size={36} colorIndex={colorIndexFor(uid)} />
+                  <Avatar userId={uid} name={memberName(uid)} size={36} colorIndex={colorIndexFor(uid)} />
                   <View style={styles.memberInfo}>
                     <View style={styles.memberTop}>
                       <Text style={styles.memberName} numberOfLines={1}>{memberName(uid)}</Text>

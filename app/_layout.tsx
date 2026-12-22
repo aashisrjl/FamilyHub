@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { Stack, useRouter, useSegments, SplashScreen } from 'expo-router';
+import { useAlarmWatcher } from '@/lib/alarm-watcher';
 import { useTimerWatcher } from '@/lib/timer-watcher';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
@@ -41,12 +42,16 @@ export default function RootLayout() {
   const onAuthScreen = segments[0] === 'auth';
   // The Google sign-in return page finishes signing in by itself.
   const onOAuthReturn = segments[0] === 'oauth-callback';
+  // Alarms work offline and signed out: never redirect away from them.
+  const onAlarmScreen = segments[0] === 'alarm-ring' || segments[0] === 'alarms';
   useEffect(() => {
     if (loading || !fontsLoaded) return;
-    if (onOAuthReturn) return;
+    if (onOAuthReturn || onAlarmScreen) return;
     if (!session && !onAuthScreen) router.replace('/auth');
     else if (session && onAuthScreen) router.replace('/(tabs)');
-  }, [session, loading, fontsLoaded, onAuthScreen, router]);
+  }, [session, loading, fontsLoaded, onAuthScreen, onOAuthReturn, onAlarmScreen, router]);
+
+  useAlarmWatcher(!!(fontsLoaded || fontError));
 
   if (!fontsLoaded && !fontError) {
     return null;
@@ -58,6 +63,8 @@ export default function RootLayout() {
         <Stack.Screen name="auth" />
         <Stack.Screen name="(tabs)" />
         <Stack.Screen name="oauth-callback" />
+        <Stack.Screen name="alarms" options={{ animation: 'slide_from_bottom' }} />
+        <Stack.Screen name="alarm-ring" options={{ animation: 'fade', gestureEnabled: false }} />
         <Stack.Screen name="timer" options={{ animation: 'slide_from_bottom' }} />
         <Stack.Screen name="+not-found" />
       </Stack>

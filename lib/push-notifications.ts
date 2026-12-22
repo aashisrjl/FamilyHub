@@ -13,7 +13,8 @@ if (Platform.OS !== 'web') {
         const kind = (n.request.content.data as { kind?: string } | undefined)?.kind;
         const urgent = kind === 'sos' || kind === 'ring' || kind === 'timer';
         // Chat messages are already shown in the open app (badge + live list).
-        const inAppOnly = kind === 'message';
+        // Alarms: the open app shows the ring screen with its own looping sound.
+        const inAppOnly = kind === 'message' || kind === 'alarm';
         return {
           shouldShowAlert: !inAppOnly,
           shouldShowBanner: !inAppOnly,

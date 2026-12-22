@@ -4,7 +4,7 @@ import type { Family, Profile, MotorSession, SosAlert, RingAlert, TankType, Quic
 import { notifyMotorAction, notifyGateToggle, stopContinuousAlarm, notifyProximityAlert, notifyHomeArrival, notifyHomeDeparture, quietNotify } from './sound-notifications';
 import { getCurrentUserLocation, updateUserLocationInDB, calculateDistance, formatDistance } from './location-utils';
 import { notifyFamily } from './push-notifications';
-import { sendEmergencyEmailToFamily, sendRingUserEmail } from './email-service';
+import { sendEmergencyEmailToFamily } from './email-service';
 
 
 interface FamilyState {
@@ -478,9 +478,6 @@ export const useFamilyStore = create<FamilyState>((set, get) => ({
       targetIds: targetId ? [targetId] : undefined,
       data: { type: 'ring', senderId },
     });
-
-    // Trigger ring email notification behind the scenes
-    sendRingUserEmail(famId, senderId, senderName, targetId);
   },
 
 

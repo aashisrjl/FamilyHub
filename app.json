@@ -22,7 +22,12 @@
       },
       "permissions": [
         "android.permission.RECORD_AUDIO",
-        "android.permission.MODIFY_AUDIO_SETTINGS"
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.USE_EXACT_ALARM",
+        "android.permission.VIBRATE",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.WAKE_LOCK"
       ],
       "package": "com.aashisrjl.familyhub"
     },
@@ -71,7 +76,13 @@
         "expo-notifications",
         {
           "color": "#1a6bb0",
-          "defaultChannel": "familyhub-updates"
+          "defaultChannel": "familyhub-updates",
+          "sounds": [
+            "./assets/sounds/alarm.wav",
+            "./assets/sounds/alarm_digital.wav",
+            "./assets/sounds/alarm_siren.wav",
+            "./assets/sounds/alarm_bell.wav"
+          ]
         }
       ]
     ],

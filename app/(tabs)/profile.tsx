@@ -5,6 +5,9 @@ import { useAuthStore } from '@/lib/auth-store';
 import { useFamilyStore } from '@/lib/family-store';
 import { colors, typography, radius, spacing } from '@/lib/theme';
 import { Avatar } from '@/components/Avatar';
+import { deleteProfilePhoto, pickProfilePhoto, uploadProfilePhoto } from '@/lib/avatar';
+import { Camera as CameraIcon, ImageIcon, Trash2 as TrashIcon } from 'lucide-react-native';
+import { ActivityIndicator } from 'react-native';
 import { Button } from '@/components/Button';
 import { ModalBase } from '@/components/ModalBase';
 import type { MemberStatus } from '@/lib/types';
@@ -55,6 +58,37 @@ export default function ProfileScreen() {
   const [showEditName, setShowEditName] = useState(false);
   const [displayName, setDisplayName] = useState(profile?.display_name ?? '');
   const [showEditPhone, setShowEditPhone] = useState(false);
+  const [showPhotoMenu, setShowPhotoMenu] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
+
+  const changePhoto = async (source: 'library' | 'camera') => {
+    setShowPhotoMenu(false);
+    if (!user) return;
+    try {
+      const picked = await pickProfilePhoto(source);
+      if (!picked) return;
+      setPhotoBusy(true);
+      const old = profile?.avatar_url;
+      const url = await uploadProfilePhoto(user.id, picked.uri, picked.mimeType);
+      const { error } = await updateProfile({ avatar_url: url });
+      if (error) throw new Error(error);
+      await deleteProfilePhoto(old);
+    } catch (e: any) {
+      const msg = e?.message ?? 'Could not update your photo.';
+      Platform.OS === 'web' ? window.alert(msg) : Alert.alert('Photo not updated', msg);
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const removePhoto = async () => {
+    setShowPhotoMenu(false);
+    const old = profile?.avatar_url;
+    setPhotoBusy(true);
+    const { error } = await updateProfile({ avatar_url: null });
+    if (!error) await deleteProfilePhoto(old);
+    setPhotoBusy(false);
+  };
   const [phoneNumber, setPhoneNumber] = useState(profile?.phone_number ?? '');
   const [showStatusModal, setShowStatusModal] = useState(false);
   const [locating, setLocating] = useState(false);
@@ -207,14 +241,18 @@ export default function ProfileScreen() {
 
         {/* Profile Card */}
         <View style={styles.profileCard}>
-          <View style={styles.avatarWrap}>
+          <TouchableOpacity style={styles.avatarWrap} onPress={() => setShowPhotoMenu(true)} disabled={photoBusy} accessibilityLabel="Change profile photo">
             <Avatar
               name={profile?.display_name ?? 'User'}
-              size={72}
-              status={profile?.status ?? 'online'}
+              size={88}
+              status={null}
               colorIndex={colorIndexFor(user?.id ?? '')}
+              uri={profile?.avatar_url ?? null}
             />
-          </View>
+            <View style={styles.photoBadge}>
+              {photoBusy ? <ActivityIndicator size="small" color="#fff" /> : <CameraIcon size={15} color="#fff" strokeWidth={2.4} />}
+            </View>
+          </TouchableOpacity>
 
           <View style={styles.profileMeta}>
             <View style={styles.nameRow}>
@@ -438,6 +476,28 @@ export default function ProfileScreen() {
         </View>
       </ModalBase>
 
+      {/* Profile photo */}
+      <ModalBase visible={showPhotoMenu} onClose={() => setShowPhotoMenu(false)} title="Profile photo">
+        <View style={{ gap: 10 }}>
+          {Platform.OS !== 'web' && (
+            <TouchableOpacity style={styles.photoOption} onPress={() => changePhoto('camera')}>
+              <CameraIcon size={20} color={colors.primary[600]} />
+              <Text style={styles.photoOptionText}>Take a photo</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity style={styles.photoOption} onPress={() => changePhoto('library')}>
+            <ImageIcon size={20} color={colors.primary[600]} />
+            <Text style={styles.photoOptionText}>Choose from {Platform.OS === 'web' ? 'your files' : 'gallery'}</Text>
+          </TouchableOpacity>
+          {!!profile?.avatar_url && (
+            <TouchableOpacity style={styles.photoOption} onPress={removePhoto}>
+              <TrashIcon size={20} color={colors.error[500]} />
+              <Text style={[styles.photoOptionText, { color: colors.error[600] }]}>Remove photo</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      </ModalBase>
+
       {/* Edit Display Name Modal */}
       <ModalBase visible={showEditName} onClose={() => setShowEditName(false)} title="Edit Display Name">
         <View>
@@ -516,6 +576,33 @@ const styles = StyleSheet.create({
   },
   avatarWrap: {
     marginBottom: spacing.md,
+    position: 'relative',
+  },
+  photoBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: colors.primary[600],
+    borderWidth: 3,
+    borderColor: colors.neutral[0],
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 14,
+    borderRadius: radius.md,
+    backgroundColor: colors.neutral[50],
+  },
+  photoOptionText: {
+    fontSize: 15,
+    fontFamily: typography.fontFamilyMedium,
+    color: colors.neutral[800],
   },
   profileMeta: {
     alignItems: 'center',

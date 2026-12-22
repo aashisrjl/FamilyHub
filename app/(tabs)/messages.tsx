@@ -24,6 +24,7 @@ import { useFamilyStore } from '@/lib/family-store';
 import { supabase } from '@/lib/supabase';
 import { colors, radius, spacing, typography } from '@/lib/theme';
 import { formatDuration, formatTime } from '@/lib/helpers';
+import { LinkedText } from '@/components/LinkedText';
 import { Avatar } from '@/components/Avatar';
 import { useAudioPlayer, useVoiceRecorder } from '@/lib/audio-utils';
 import {
@@ -416,7 +417,7 @@ export default function MessagesScreen() {
             unread={unread[m.id]}
             onPress={() => setConvo(m.id)}
           >
-            <Avatar name={m.display_name} size={40} status={m.status} colorIndex={memberIndex(m.id)} />
+            <Avatar userId={m.id} name={m.display_name} size={40} status={m.status} colorIndex={memberIndex(m.id)} />
           </ConvoChip>
         ))}
       </ScrollView>
@@ -601,7 +602,7 @@ const Bubble = memo(function Bubble({
   return (
     <View style={[styles.row, mine ? styles.rowMine : styles.rowOther, tight && styles.rowTight]}>
       {!mine && (
-        <View style={styles.avatarSlot}>{showAvatar && <Avatar name={name} size={28} colorIndex={colorIndex} />}</View>
+        <View style={styles.avatarSlot}>{showAvatar && <Avatar userId={m.sender_id} name={name} size={28} colorIndex={colorIndex} />}</View>
       )}
       <Pressable
         onLongPress={onLongPress}
@@ -650,7 +651,7 @@ const Bubble = memo(function Bubble({
           </View>
         )}
 
-        {!m.media_type && !!m.text && <Text style={[styles.text, { color: fg }]}>{m.text}</Text>}
+        {!m.media_type && !!m.text && <LinkedText text={m.text} style={[styles.text, { color: fg }]} />}
         {m.media_type === 'file' && <Text style={[styles.text, { color: fg }]}>📎 {m.text ?? 'File'}</Text>}
 
         <View style={[styles.meta, isImage && styles.metaOnImage]}>

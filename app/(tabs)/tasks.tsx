@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { TimerPill } from '@/components/TimerPill';
+import { AlarmPill } from '@/components/AlarmPill';
 import { useAuthStore } from '@/lib/auth-store';
 import { useFamilyStore } from '@/lib/family-store';
 import { supabase } from '@/lib/supabase';
@@ -393,7 +394,7 @@ export default function TasksScreen() {
               <View style={styles.metaItem}>
                 {item.assignee_id ? (
                   <>
-                    <Avatar name={getMemberName(item.assignee_id)} size={16} colorIndex={colorIndexFor(item.assignee_id)} />
+                    <Avatar userId={item.assignee_id} name={getMemberName(item.assignee_id)} size={16} colorIndex={colorIndexFor(item.assignee_id)} />
                     <Text style={styles.metaText}>{getMemberName(item.assignee_id)}</Text>
                   </>
                 ) : (
@@ -438,6 +439,7 @@ export default function TasksScreen() {
           <Text style={styles.screenTitle}>Tasks</Text>
         </View>
         <View style={styles.headerActions}>
+          <AlarmPill />
           <TimerPill />
           <View style={styles.viewToggle}>
             <TouchableOpacity
@@ -658,7 +660,7 @@ export default function TasksScreen() {
                           style={[styles.assigneeChip, selected && styles.assigneeChipActive]}
                           onPress={() => setAssigneeId(m.id)}
                         >
-                          <Avatar name={m.display_name} size={20} colorIndex={idx} />
+                          <Avatar userId={m.id} name={m.display_name} size={20} colorIndex={idx} />
                           <Text style={[styles.assigneeText, selected && styles.assigneeTextActive]} numberOfLines={1}>
                             {m.id === user?.id ? 'Me' : m.display_name}
                           </Text>

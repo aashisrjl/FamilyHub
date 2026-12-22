@@ -250,7 +250,7 @@ export default function MembersScreen() {
         onPress={() => setDetailMember(item)}
         activeOpacity={0.85}
       >
-        <Avatar name={item.display_name} size={52} status={item.status} colorIndex={idx} />
+        <Avatar userId={item.id} name={item.display_name} size={52} status={item.status} colorIndex={idx} />
         <View style={styles.memberInfo}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             <Text style={styles.memberName}>
@@ -509,7 +509,7 @@ export default function MembersScreen() {
           return (
             <View style={styles.detailModalContent}>
               <View style={styles.detailHeader}>
-                <Avatar name={detailMember.display_name} size={64} status={detailMember.status} colorIndex={idx} />
+                <Avatar userId={detailMember.id} name={detailMember.display_name} size={64} status={detailMember.status} colorIndex={idx} />
                 <View style={styles.detailHeaderInfo}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <Text style={styles.detailName}>{detailMember.display_name}</Text>
