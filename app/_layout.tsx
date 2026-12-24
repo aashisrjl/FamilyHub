@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Stack, useRouter, useSegments, SplashScreen } from 'expo-router';
 import { useAlarmWatcher } from '@/lib/alarm-watcher';
+import { startOfflineSync } from '@/lib/offline';
 import { useTimerWatcher } from '@/lib/timer-watcher';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
@@ -29,6 +30,7 @@ export default function RootLayout() {
 
   useEffect(() => {
     init();
+    startOfflineSync();
   }, [init]);
 
   useEffect(() => {

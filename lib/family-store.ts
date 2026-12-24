@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { useSyncStore } from './offline';
 import { supabase } from './supabase';
 import type { Family, Profile, MotorSession, SosAlert, RingAlert, TankType, QuickAction } from './types';
 import { notifyMotorAction, notifyGateToggle, stopContinuousAlarm, notifyProximityAlert, notifyHomeArrival, notifyHomeDeparture, quietNotify } from './sound-notifications';
@@ -165,6 +166,12 @@ export const useFamilyStore = create<FamilyState>((set, get) => ({
     dropChannels();
     subscribedFamilyId = familyId;
 
+    // Show the copy saved on the phone right away (works offline).
+    const saved = useSyncStore.getState().family[familyId];
+    if (saved?.family && get().family?.id !== familyId) {
+      set({ family: saved.family, members: saved.members, isGateLocked: saved.family.is_gate_locked ?? true });
+    }
+
     // Load family (only if we don't already have it)
     const currentFamily = get().family;
     if (!currentFamily || currentFamily.id !== familyId) {
@@ -229,22 +236,16 @@ export const useFamilyStore = create<FamilyState>((set, get) => ({
       )
       .subscribe();
 
-    // Initial members load (only if we don't already have members for this family)
-    const currentMembers = get().members;
-    const hasMembersForFamily = currentMembers.length > 0 && get().family?.id === familyId;
-    if (!hasMembersForFamily) {
-      supabase
-        .from('profiles')
-        .select('*')
-        .eq('family_id', familyId)
-        .order('display_name')
-        .then(({ data }) => {
-          if (data) set({ members: data as Profile[], membersReady: true });
-        });
-    } else {
-      // We already have fresh data — mark ready immediately
-      set({ membersReady: true });
-    }
+    // Members: show what we have (saved copy), then refresh from the server.
+    if (get().members.length && get().family?.id === familyId) set({ membersReady: true });
+    supabase
+      .from('profiles')
+      .select('*')
+      .eq('family_id', familyId)
+      .order('display_name')
+      .then(({ data }) => {
+        if (data) set({ members: data as Profile[], membersReady: true });
+      });
 
     // Subscribe to motor sessions
     const motorSub = supabase
@@ -671,3 +672,9 @@ export const useFamilyStore = create<FamilyState>((set, get) => ({
     set({ motorAlarmActive: false });
   },
 }));
+
+// Keep a copy of the family and its members on the phone for offline use.
+useFamilyStore.subscribe((s, prev) => {
+  if (!s.family || (s.family === prev.family && s.members === prev.members)) return;
+  useSyncStore.getState().cacheSet('family', s.family.id, { family: s.family, members: s.members });
+});

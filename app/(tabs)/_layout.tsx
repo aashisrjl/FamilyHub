@@ -1,3 +1,4 @@
+import { SyncStatus } from '@/components/SyncStatus';
 import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View, Text, Modal, TouchableOpacity, Platform } from 'react-native';
 import { Tabs } from 'expo-router';
@@ -170,6 +171,7 @@ export default function TabLayout() {
           }}
         />
       </Tabs>
+      <SyncStatus />
 
       {/* Global Ringing Overlay Modal */}
       <Modal visible={activeRingModal} transparent animationType="fade" onRequestClose={handleDismissRing}>

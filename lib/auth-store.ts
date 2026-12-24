@@ -4,6 +4,25 @@ import { supabase } from './supabase';
 import type { Session, User } from '@supabase/supabase-js';
 import type { Profile } from './types';
 import { registerForPushNotificationsAsync } from './push-notifications';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useSyncStore } from './offline';
+
+/**
+ * The sign-in Supabase keeps on the phone. Offline, an expired token can't be
+ * refreshed and getSession() reports no session even though you never signed
+ * out; this lets the app stay open (Supabase refreshes it once back online).
+ */
+async function savedSignIn(): Promise<Session | null> {
+  try {
+    const ref = new URL(process.env.EXPO_PUBLIC_SUPABASE_URL ?? '').hostname.split('.')[0];
+    const raw = await AsyncStorage.getItem(`sb-${ref}-auth-token`);
+    if (!raw) return null;
+    const s = JSON.parse(raw) as Session;
+    return s?.user && s.refresh_token ? s : null;
+  } catch {
+    return null;
+  }
+}
 
 interface AuthState {
   session: Session | null;
@@ -30,10 +49,25 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     // Listen first, so a sign-in finished anywhere (Google return page,
     // email form) always reaches the app. Supabase advises not to call it
     // from inside this callback, so profile loading is deferred a tick.
-    supabase.auth.onAuthStateChange((_event, session) => {
+    supabase.auth.onAuthStateChange((event, session) => {
+      if (!session && event !== 'SIGNED_OUT') {
+        // e.g. offline start-up with an expired token: keep the saved sign-in
+        savedSignIn().then((saved) => {
+          if (saved) {
+            set({ session: get().session ?? saved, user: saved.user, loading: false });
+            setTimeout(() => get().refreshProfile(), 0);
+          } else {
+            set({ session: null, user: null, profile: null, loading: false });
+          }
+        });
+        return;
+      }
       set({ session, user: session?.user ?? null, loading: false });
       if (session?.user) {
-        setTimeout(() => get().refreshProfile(), 0);
+        setTimeout(() => {
+          get().refreshProfile();
+          useSyncStore.getState().flush(); // upload anything saved offline
+        }, 0);
       } else {
         set({ profile: null });
       }
@@ -57,16 +91,21 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
     try {
       const { data } = await supabase.auth.getSession();
-      set({ session: data.session, user: data.session?.user ?? null, loading: false });
-      if (data.session?.user) get().refreshProfile();
+      const session = data.session ?? (await savedSignIn());
+      set({ session, user: session?.user ?? null, loading: false });
+      if (session?.user) get().refreshProfile();
     } catch {
-      set({ loading: false });
+      const saved = await savedSignIn();
+      set({ session: saved, user: saved?.user ?? null, loading: false });
+      if (saved) get().refreshProfile();
     }
   },
 
   refreshProfile: async () => {
     const { user } = get();
     if (!user) return;
+    const cached = useSyncStore.getState().profile[user.id];
+    if (!get().profile && cached) set({ profile: cached });
 
     // A phone that just finished Google sign-in can drop the first requests:
     // retry a few times instead of leaving the app without a profile.
@@ -107,7 +146,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
 
       set({ profile: data as Profile, error: null });
+      useSyncStore.getState().cacheSet('profile', user.id, data as Profile);
+      useSyncStore.getState().setOnline(true);
       registerForPushNotificationsAsync(user.id);
+      return;
+    }
+    // Offline: keep using the copy saved on the phone.
+    if (cached) {
+      useSyncStore.getState().setOnline(false);
       return;
     }
     set({ error: 'Could not load your profile. Check your connection and reopen the app.' });
@@ -148,6 +194,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   signOut: async () => {
     await supabase.auth.signOut();
+    // Don't leave this account's offline copy on the phone for the next person.
+    useSyncStore.setState({ outbox: [], tasks: {}, expenses: {}, budgets: {}, profile: {}, family: {} });
     set({ session: null, user: null, profile: null });
   },
 
@@ -163,6 +211,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     if (error) return { error: error.message };
     const updatedProfile = data as Profile;
     set({ profile: updatedProfile });
+    useSyncStore.getState().cacheSet('profile', user.id, updatedProfile);
 
     // Dynamically update family store members
     try {

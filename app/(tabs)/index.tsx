@@ -1,3 +1,5 @@
+import { onSynced, queueChange } from '@/lib/offline';
+import { cachedTasks, loadTasksOffline } from '@/lib/task-sync';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { StyleSheet, View, Text, TouchableOpacity, ScrollView, Platform } from 'react-native';
 import { Stack, useFocusEffect, useRouter } from 'expo-router';
@@ -62,14 +64,21 @@ export default function HomeScreen() {
   const loadTasks = useCallback(async () => {
     if (!user) return;
     const filter = familyId ? `family_id.eq.${familyId},and(user_id.eq.${user.id},family_id.is.null)` : `and(user_id.eq.${user.id},family_id.is.null)`;
-    const { data } = await supabase
+    const key = `${user.id}:home:${familyId ?? '-'}`;
+    const belongs = (t: Task) => (familyId && t.family_id === familyId) || (t.user_id === user.id && !t.family_id);
+    const saved = cachedTasks(key, belongs);
+    if (saved) setTasks((prev) => (prev.length ? prev : saved));
+    const query = supabase
       .from('tasks')
       .select('*')
       .or(filter)
       .order('due_at', { ascending: true, nullsFirst: false })
       .order('created_at', { ascending: false });
-    setTasks((data as Task[]) ?? []);
+    const { tasks: rows } = await loadTasksOffline(key, query, belongs);
+    setTasks(rows);
   }, [user?.id, familyId]);
+
+  useEffect(() => onSynced((tables) => tables.includes('tasks') && loadTasks()), [loadTasks]);
 
   useFocusEffect(
     useCallback(() => {
@@ -133,10 +142,7 @@ export default function HomeScreen() {
     const completed = !task.completed;
     setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, completed } : t)));
     if (Platform.OS !== 'web') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    await supabase
-      .from('tasks')
-      .update({ completed, completed_at: completed ? new Date().toISOString() : null })
-      .eq('id', task.id);
+    queueChange('tasks', 'update', task.id, { completed, completed_at: completed ? new Date().toISOString() : null });
   };
 
   const memberName = (id: string) =>

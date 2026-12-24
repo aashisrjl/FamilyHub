@@ -12,6 +12,8 @@ import {
 } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { TimerPill } from '@/components/TimerPill';
+import { onSynced, queueChange, useSyncStore, uuid } from '@/lib/offline';
+import { cachedTasks, loadTasksOffline, sortTasks } from '@/lib/task-sync';
 import { AlarmPill } from '@/components/AlarmPill';
 import { useAuthStore } from '@/lib/auth-store';
 import { useFamilyStore } from '@/lib/family-store';
@@ -106,38 +108,35 @@ export default function TasksScreen() {
   const loadTasks = useCallback(async (background = false) => {
     if (!user) return;
     const cacheKey = `${tab}-${family?.id ?? 'personal'}`;
+    const offlineKey = `${user.id}:${tab}:${family?.id ?? '-'}`;
+    const belongs = (t: Task) =>
+      tab === 'shared' ? !!family && t.family_id === family.id : t.user_id === user.id && !t.family_id;
     // Only show loading spinner on the very first load for this tab
     const isFirstLoad = !hasLoadedRef.current[cacheKey];
-    if (isFirstLoad && !background) setLoading(true);
-    if (tab === 'shared') {
-      if (!family) {
-        setTasks([]);
-        setLoading(false);
-        hasLoadedRef.current[cacheKey] = true;
-        return;
-      }
-      const { data } = await supabase
-        .from('tasks')
-        .select('*')
-        .eq('family_id', family.id)
-        .order('completed', { ascending: true })
-        .order('due_at', { ascending: true, nullsFirst: false })
-        .order('created_at', { ascending: false });
-      setTasks((data as Task[]) ?? []);
-    } else {
-      const { data } = await supabase
-        .from('tasks')
-        .select('*')
-        .eq('user_id', user.id)
-        .is('family_id', null)
-        .order('completed', { ascending: true })
-        .order('due_at', { ascending: true, nullsFirst: false })
-        .order('created_at', { ascending: false });
-      setTasks((data as Task[]) ?? []);
+    if (tab === 'shared' && !family) {
+      setTasks([]);
+      setLoading(false);
+      hasLoadedRef.current[cacheKey] = true;
+      return;
     }
+    // Saved copy first (instant, and all there is offline)
+    const saved = isFirstLoad ? cachedTasks(offlineKey, belongs) : null;
+    if (saved) setTasks(saved);
+    else if (isFirstLoad && !background) setLoading(true);
+
+    const base = supabase.from('tasks').select('*');
+    const query = (tab === 'shared' ? base.eq('family_id', family!.id) : base.eq('user_id', user.id).is('family_id', null))
+      .order('completed', { ascending: true })
+      .order('due_at', { ascending: true, nullsFirst: false })
+      .order('created_at', { ascending: false });
+    const { tasks: rows } = await loadTasksOffline(offlineKey, query, belongs);
+    setTasks(rows);
     hasLoadedRef.current[cacheKey] = true;
     setLoading(false);
   }, [tab, user, family]);
+
+  // Reload once changes made offline have reached the server.
+  useEffect(() => onSynced((tables) => tables.includes('tasks') && loadTasksRef.current(true)), []);
 
   useEffect(() => {
     loadTasks();
@@ -177,13 +176,10 @@ export default function TasksScreen() {
           : t
       )
     );
-    await supabase
-      .from('tasks')
-      .update({
-        completed: newCompleted,
-        completed_at: newCompleted ? new Date().toISOString() : null,
-      })
-      .eq('id', task.id);
+    queueChange('tasks', 'update', task.id, {
+      completed: newCompleted,
+      completed_at: newCompleted ? new Date().toISOString() : null,
+    });
 
     if (newCompleted) {
       setCelebrating(task.id);
@@ -203,7 +199,7 @@ export default function TasksScreen() {
 
   const deleteTask = async (taskId: string) => {
     setTasks((prev) => prev.filter((t) => t.id !== taskId));
-    await supabase.from('tasks').delete().eq('id', taskId);
+    queueChange('tasks', 'delete', taskId);
   };
 
   const confirmDeleteTask = (task: Task) => {
@@ -263,49 +259,43 @@ export default function TasksScreen() {
         assignee_id: editingTask.family_id ? assigneeId : null,
         due_at: dueDate ? dueDate.toISOString() : null,
       };
-      setTasks((prev) => prev.map((t) => (t.id === editingTask.id ? { ...t, ...patch } : t)));
-      const { error } = await supabase.from('tasks').update(patch).eq('id', editingTask.id);
+      setTasks((prev) => sortTasks(prev.map((t) => (t.id === editingTask.id ? { ...t, ...patch } : t))));
+      queueChange('tasks', 'update', editingTask.id, patch);
       setSubmitting(false);
-      if (error) {
-        setTaskError(error.message);
-        loadTasks(true);
-        return;
-      }
       setShowAddModal(false);
       resetForm();
       return;
     }
-    const insertData: Record<string, unknown> = {
+    // Saved on the phone at once; uploaded now, or when back online.
+    const newTask: Task = {
+      id: uuid(),
       user_id: user.id,
       title: title.trim(),
       priority,
       assignee_id: tab === 'shared' ? assigneeId : null,
-      family_id: tab === 'shared' ? family?.id : null,
+      family_id: tab === 'shared' ? family?.id ?? null : null,
+      due_at: dueDate ? dueDate.toISOString() : null,
+      completed: false,
+      completed_at: null,
+      created_at: new Date().toISOString(),
     };
-    if (dueDate) {
-      insertData.due_at = dueDate.toISOString();
+    setTasks((prev) => sortTasks([...prev, newTask]));
+    queueChange('tasks', 'insert', newTask.id, { ...newTask });
+    setShowAddModal(false);
+    // Family task: tell the assignee, or everyone if it's for all (no sound here).
+    if (tab === 'shared' && family && assigneeId !== user.id && useSyncStore.getState().online) {
+      notifyFamily({
+        title: assigneeId ? 'New task for you' : 'New family task',
+        body: `${profile?.display_name ?? 'Someone'}: ${title.trim()}`,
+        kind: 'task',
+        targetIds: assigneeId ? [assigneeId] : undefined,
+        data: { type: 'task' },
+      });
     }
-    const { error } = await supabase.from('tasks').insert(insertData);
-    if (error) {
-      setTaskError(error.message);
-    } else {
-      setShowAddModal(false);
-      // Family task: tell the assignee, or everyone if it's for all (no sound here).
-      if (tab === 'shared' && family && assigneeId !== user.id) {
-        notifyFamily({
-          title: assigneeId ? 'New task for you' : 'New family task',
-          body: `${profile?.display_name ?? 'Someone'}: ${title.trim()}`,
-          kind: 'task',
-          targetIds: assigneeId ? [assigneeId] : undefined,
-          data: { type: 'task' },
-        });
-      }
-      setTitle('');
-      setPriority('medium');
-      setAssigneeId(null);
-      setDueDate(null);
-      loadTasks();
-    }
+    setTitle('');
+    setPriority('medium');
+    setAssigneeId(null);
+    setDueDate(null);
     setSubmitting(false);
   };
 

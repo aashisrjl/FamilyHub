@@ -7,6 +7,7 @@ import * as Haptics from 'expo-haptics';
 import { Check, ChevronLeft, Flag, Pause, Play, Plus, RotateCcw, Target, X } from 'lucide-react-native';
 import { typography } from '@/lib/theme';
 import { supabase } from '@/lib/supabase';
+import { queueChange } from '@/lib/offline';
 import { formatClock, remainingMs, stopwatchMs, useTimerStore } from '@/lib/timer-store';
 
 const BG = ['#0B1020', '#121A33', '#1A1433'] as const;
@@ -71,12 +72,10 @@ export default function TimerScreen() {
   const markTaskDone = async () => {
     if (!t.taskId) return;
     setMarking(true);
-    const { error } = await supabase
-      .from('tasks')
-      .update({ completed: true, completed_at: new Date().toISOString() })
-      .eq('id', t.taskId);
+    // works offline too: uploaded when back online
+    queueChange('tasks', 'update', t.taskId, { completed: true, completed_at: new Date().toISOString() });
     setMarking(false);
-    if (!error) {
+    {
       setTaskDone(true);
       if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }

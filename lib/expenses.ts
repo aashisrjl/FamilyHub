@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { supabase } from './supabase';
+import { markNetwork, onSynced, queueChange, useSyncStore, uuid, withPending } from './offline';
 import { colors } from './theme';
 import type { Budget, Expense, ExpenseCategory } from './types';
 import {
@@ -150,6 +151,11 @@ interface ExpenseState {
   }) => Promise<{ error: string | null }>;
 }
 
+const byNewest = (a: Expense, b: Expense) =>
+  a.spent_on === b.spent_on ? (b.created_at ?? '').localeCompare(a.created_at ?? '') : b.spent_on.localeCompare(a.spent_on);
+const expenseKey = (userId: string, familyId: string | null) => `${userId}:${familyId ?? 'solo'}`;
+let lastLoad: { userId: string; familyId: string | null; month: Date } | null = null;
+
 const expenseChannels = new Map<string, { channel: ReturnType<typeof supabase.channel>; count: number }>();
 
 export const useExpenseStore = create<ExpenseState>((set, get) => ({
@@ -164,82 +170,78 @@ export const useExpenseStore = create<ExpenseState>((set, get) => ({
     const prev = new Date(monthDate.getFullYear(), monthDate.getMonth() - 1, 1);
     const start = monthRange(prev).start;
     const end = monthRange(monthDate).end;
+    lastLoad = { userId, familyId, month: monthDate };
+    const key = expenseKey(userId, familyId);
+    const belongs = (e: Expense) => (e.family_id ? e.family_id === familyId : e.user_id === userId);
+    const saved = useSyncStore.getState().expenses[key];
+    // Show the copy saved on the phone at once (all there is when offline).
+    if (!get().expenses.length && saved) {
+      set({ expenses: withPending('expenses', saved, belongs).sort(byNewest), loadedRange: { start, end } });
+    }
     set({ month: monthDate, ...(get().expenses.length ? {} : { loading: true }) });
 
     const filter = familyId
       ? `user_id.eq.${userId},family_id.eq.${familyId}`
       : `user_id.eq.${userId}`;
 
-    const { data, error } = await supabase
-      .from('expenses')
-      .select('*')
-      .or(filter)
-      .gte('spent_on', start)
-      .lte('spent_on', end)
-      .order('spent_on', { ascending: false })
-      .order('created_at', { ascending: false });
+    let data: unknown = null;
+    let error: { message: string } | null = null;
+    try {
+      ({ data, error } = await supabase
+        .from('expenses')
+        .select('*')
+        .or(filter)
+        .gte('spent_on', start)
+        .lte('spent_on', end)
+        .order('spent_on', { ascending: false })
+        .order('created_at', { ascending: false }));
+    } catch (e) {
+      error = e as { message: string };
+    }
+    markNetwork(error);
 
     if (error) {
-      set({ loading: false, error: error.message });
+      // Offline: keep showing the saved copy (with changes waiting to upload).
+      if (saved) {
+        set({ expenses: withPending('expenses', saved, belongs).sort(byNewest), loading: false, error: null });
+      } else {
+        set({ loading: false, error: error.message });
+      }
       return;
     }
     const rows = ((data as Expense[]) ?? []).map((e) => ({ ...e, amount: Number(e.amount) }));
     // Personal expenses are only the user's own; family expenses only for current family.
-    const visible = rows.filter((e) =>
-      e.family_id ? e.family_id === familyId : e.user_id === userId
-    );
-    set({ expenses: visible, loadedRange: { start, end }, loading: false, error: null });
+    const visible = rows.filter(belongs);
+    useSyncStore.getState().cacheSet('expenses', key, visible);
+    set({
+      expenses: withPending('expenses', visible, belongs).sort(byNewest),
+      loadedRange: { start, end },
+      loading: false,
+      error: null,
+    });
   },
 
   add: async ({ userId, familyId, amount, category, note, spentOn }) => {
-    const { data, error } = await supabase
-      .from('expenses')
-      .insert({
-        user_id: userId,
-        family_id: familyId,
-        amount,
-        category,
-        note: note?.trim() || null,
-        spent_on: spentOn,
-      })
-      .select()
-      .single();
-    if (error) return { error: error.message };
-    if (data) {
-      const row = { ...(data as Expense), amount: Number((data as Expense).amount) };
-      set((s) =>
-        s.expenses.some((e) => e.id === row.id)
-          ? s
-          : {
-              expenses: [row, ...s.expenses].sort((a, b) =>
-                a.spent_on === b.spent_on
-                  ? b.created_at.localeCompare(a.created_at)
-                  : b.spent_on.localeCompare(a.spent_on)
-              ),
-            }
-      );
-    }
+    // Saved on the phone at once; uploaded now, or when back online.
+    const row: Expense = {
+      id: uuid(),
+      user_id: userId,
+      family_id: familyId,
+      amount,
+      category,
+      note: note?.trim() || null,
+      spent_on: spentOn,
+      created_at: new Date().toISOString(),
+    };
+    set((s) => ({ expenses: [row, ...s.expenses].sort(byNewest) }));
+    queueChange('expenses', 'insert', row.id, { ...row });
     return { error: null };
   },
 
   update: async (id, { amount, category, note, spentOn, familyId }) => {
-    const { data, error } = await supabase
-      .from('expenses')
-      .update({ amount, category, note: note?.trim() || null, spent_on: spentOn, family_id: familyId })
-      .eq('id', id)
-      .select()
-      .single();
-    if (error) return { error: error.message };
-    if (data) {
-      const row = { ...(data as Expense), amount: Number((data as Expense).amount) };
-      set((s) => ({
-        expenses: s.expenses
-          .map((e) => (e.id === id ? row : e))
-          .sort((a, b) =>
-            a.spent_on === b.spent_on ? b.created_at.localeCompare(a.created_at) : b.spent_on.localeCompare(a.spent_on)
-          ),
-      }));
-    }
+    const patch = { amount, category, note: note?.trim() || null, spent_on: spentOn, family_id: familyId };
+    set((s) => ({ expenses: s.expenses.map((e) => (e.id === id ? { ...e, ...patch } : e)).sort(byNewest) }));
+    queueChange('expenses', 'update', id, patch);
     return { error: null };
   },
 
@@ -249,15 +251,28 @@ export const useExpenseStore = create<ExpenseState>((set, get) => ({
     const filter = familyId
       ? `family_id.eq.${familyId},and(user_id.eq.${userId},family_id.is.null)`
       : `and(user_id.eq.${userId},family_id.is.null)`;
-    const { data, error } = await supabase.from('budgets').select('*').or(filter);
+    const key = expenseKey(userId, familyId);
+    let data: unknown = null;
+    let error: { message: string } | null = null;
+    try {
+      ({ data, error } = await supabase.from('budgets').select('*').or(filter));
+    } catch (e) {
+      error = e as { message: string };
+    }
+    markNetwork(error);
     if (error) {
-      set({ error: error.message });
+      const saved = useSyncStore.getState().budgets[key];
+      if (saved) set({ budgets: saved });
+      else set({ error: error.message });
       return;
     }
-    set({ budgets: ((data as Budget[]) ?? []).map((b) => ({ ...b, amount: Number(b.amount) })) });
+    const budgets = ((data as Budget[]) ?? []).map((b) => ({ ...b, amount: Number(b.amount) }));
+    useSyncStore.getState().cacheSet('budgets', key, budgets);
+    set({ budgets });
   },
 
   saveBudgets: async ({ userId, familyId, entries }) => {
+    if (!useSyncStore.getState().online) return { error: 'Budgets need internet to change. Your expenses still save offline.' };
     const existing = get().budgets.filter((b) => (familyId ? b.family_id === familyId : b.family_id === null));
     for (const entry of entries) {
       const match = existing.find((b) => (b.category ?? null) === (entry.category ?? null));
@@ -282,10 +297,8 @@ export const useExpenseStore = create<ExpenseState>((set, get) => ({
   },
 
   remove: async (id) => {
-    const prev = get().expenses;
-    set({ expenses: prev.filter((e) => e.id !== id) });
-    const { error } = await supabase.from('expenses').delete().eq('id', id);
-    if (error) set({ expenses: prev, error: error.message });
+    set((s) => ({ expenses: s.expenses.filter((e) => e.id !== id) }));
+    queueChange('expenses', 'delete', id);
   },
 
   subscribe: (userId, familyId) => {
@@ -321,6 +334,13 @@ export const useExpenseStore = create<ExpenseState>((set, get) => ({
     };
   },
 }));
+
+// Reload once changes made offline have reached the server.
+onSynced((tables) => {
+  if (tables.includes('expenses') && lastLoad) {
+    useExpenseStore.getState().load(lastLoad.userId, lastLoad.familyId, lastLoad.month);
+  }
+});
 
 // ---------------------------------------------------------------------------
 // Budget helpers
