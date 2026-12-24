@@ -5,6 +5,8 @@ import { Tabs } from 'expo-router';
 import * as Speech from 'expo-speech';
 import { colors, typography, radius, spacing } from '@/lib/theme';
 import { useAuthStore } from '@/lib/auth-store';
+import { useFamilyPresence } from '@/lib/presence';
+import { useTaskReminders } from '@/lib/task-reminders';
 import { useFamilyStore } from '@/lib/family-store';
 import { useAppMode } from '@/lib/mode-store';
 import { useInvitationStore } from '@/lib/invitations';
@@ -50,6 +52,8 @@ export default function TabLayout() {
   // Invitations: addressed to me, or sent from my family. Live updates + notification.
   const myEmail = user?.email ?? profile?.email ?? null;
   const familyId = profile?.family_id ?? null;
+  useFamilyPresence(familyId, user?.id);
+  useTaskReminders();
   useEffect(() => {
     if (!user) return;
     loadInvites(myEmail, familyId);

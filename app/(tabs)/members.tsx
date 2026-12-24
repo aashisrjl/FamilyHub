@@ -19,6 +19,7 @@ import { useFamilyStore } from '@/lib/family-store';
 import { supabase } from '@/lib/supabase';
 import { colors, typography, radius, spacing, statusColors, statusLabels } from '@/lib/theme';
 import { Avatar } from '@/components/Avatar';
+import { lastSeenLabel, shownStatus, usePresenceVersion } from '@/lib/presence';
 import { Button } from '@/components/Button';
 import { ModalBase } from '@/components/ModalBase';
 import { EmptyState } from '@/components/States';
@@ -98,7 +99,8 @@ export default function MembersScreen() {
   const familySpent = sumAmounts(
     expenses.filter((e) => e.family_id && e.family_id === family?.id && e.spent_on >= mStart && e.spent_on <= mEnd)
   );
-  const onlineCount = members.filter((m) => m.status === 'online').length;
+  usePresenceVersion();
+  const onlineCount = members.filter((m) => shownStatus(m, user?.id) !== 'offline').length;
   const [codeCopied, setCodeCopied] = useState(false);
 
   useEffect(() => {
@@ -223,7 +225,8 @@ export default function MembersScreen() {
 
   const renderMember = ({ item }: { item: typeof members[0] }) => {
     const idx = colorIndexFor(item.id);
-    const sc = statusColors[item.status];
+    const shown = shownStatus(item, user?.id);
+    const sc = statusColors[shown];
     const isMe = item.id === user?.id;
     const isMemberAdmin = item.role === 'admin' || family?.created_by === item.id;
 
@@ -267,7 +270,7 @@ export default function MembersScreen() {
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
             <View style={[styles.statusBadge, { backgroundColor: sc.bg }]}>
               <View style={[styles.statusDot, { backgroundColor: sc.dot }]} />
-              <Text style={[styles.statusText, { color: sc.text }]}>{statusLabels[item.status]}</Text>
+              <Text style={[styles.statusText, { color: sc.text }]}>{shown === 'offline' ? lastSeenLabel(item.last_seen_at) : statusLabels[shown]}</Text>
             </View>
 
             {homeBadge && (
@@ -502,7 +505,8 @@ export default function MembersScreen() {
       >
         {detailMember && (() => {
           const idx = colorIndexFor(detailMember.id);
-          const sc = statusColors[detailMember.status];
+          const shownD = shownStatus(detailMember, user?.id);
+          const sc = statusColors[shownD];
           const isMemberAdmin = detailMember.role === 'admin' || family?.created_by === detailMember.id;
           const isMe = detailMember.id === user?.id;
 
@@ -522,7 +526,7 @@ export default function MembersScreen() {
                   </View>
                   <View style={[styles.statusBadge, { backgroundColor: sc.bg, marginTop: 4 }]}>
                     <View style={[styles.statusDot, { backgroundColor: sc.dot }]} />
-                    <Text style={[styles.statusText, { color: sc.text }]}>{statusLabels[detailMember.status]}</Text>
+                    <Text style={[styles.statusText, { color: sc.text }]}>{shownD === 'offline' ? lastSeenLabel(detailMember.last_seen_at) : statusLabels[shownD]}</Text>
                   </View>
                 </View>
               </View>

@@ -95,7 +95,7 @@ export interface MatchResult {
   reason?: 'blank';
 }
 
-export const MATCH_THRESHOLD = 0.62;
+export const MATCH_THRESHOLD = 0.5;
 
 export function comparePhotos(ref: PhotoSignature, shot: PhotoSignature): MatchResult {
   if (shot.detail < 10) return { score: 0, match: false, reason: 'blank' };

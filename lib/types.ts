@@ -1,4 +1,6 @@
 export type MemberStatus = 'online' | 'away' | 'dnd';
+/** What others see: your chosen status while connected, else offline. */
+export type ShownStatus = MemberStatus | 'offline';
 
 export type TankType = 'top' | 'down';
 
@@ -43,6 +45,7 @@ export interface Profile {
   role?: 'admin' | 'member';
   email?: string | null;
   phone_number?: string | null;
+  last_seen_at?: string | null;
   push_token?: string | null;
   fcm_token: string | null;
   latitude?: number | null;

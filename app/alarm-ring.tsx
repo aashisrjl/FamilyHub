@@ -221,10 +221,10 @@ export default function AlarmRing() {
                 <Text style={styles.missionText}>Go to the place in this photo and take the same picture.</Text>
                 {lastScore != null && (
                   <View style={styles.meter}>
-                    <View style={[styles.meterFill, { width: `${Math.round(Math.min(1, lastScore / 0.62) * 100)}%` }]} />
+                    <View style={[styles.meterFill, { width: `${Math.round(Math.min(1, lastScore) * 100)}%` }]} />
                   </View>
                 )}
-                {lastScore != null && <Text style={styles.hint}>Match {Math.round(Math.min(1, lastScore / 0.62) * 100)}% · try {fails}/3</Text>}
+                {lastScore != null && <Text style={styles.hint}>Match {Math.round(Math.min(1, lastScore) * 100)}% (needs 50%) · try {fails}/3</Text>}
               </View>
             </View>
             <TouchableOpacity onPress={snap} disabled={checking} activeOpacity={0.85}>

@@ -139,12 +139,14 @@ export const statusColors: Record<string, { bg: string; text: string; dot: strin
   online: { bg: colors.success[50], text: colors.success[700], dot: colors.success[500] },
   away: { bg: colors.warning[50], text: colors.warning[700], dot: colors.warning[500] },
   dnd: { bg: colors.error[50], text: colors.error[700], dot: colors.error[500] },
+  offline: { bg: colors.neutral[100], text: colors.neutral[600], dot: colors.neutral[400] },
 };
 
 export const statusLabels: Record<string, string> = {
   online: 'Online',
   away: 'Away',
   dnd: 'Do Not Disturb',
+  offline: 'Offline',
 };
 
 export const priorityColors: Record<string, { bg: string; text: string; border: string }> = {

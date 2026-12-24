@@ -42,7 +42,27 @@ import { ModeSwitch } from '@/components/ModeSwitch';
 import { DateField } from '@/components/DateField';
 import { useAppMode } from '@/lib/mode-store';
 
-type Period = 'daily' | 'monthly';
+type Period = 'daily' | 'weekly' | 'monthly';
+
+const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+/** Monday of the week containing d. */
+function weekStart(d: Date): Date {
+  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+  return x;
+}
+function addDays(d: Date, n: number): Date {
+  const x = new Date(d);
+  x.setDate(x.getDate() + n);
+  return x;
+}
+function weekLabel(startD: Date): string {
+  const endD = addDays(startD, 6);
+  const f = (d: Date, withMonth: boolean) => d.toLocaleDateString([], withMonth ? { month: 'short', day: 'numeric' } : { day: 'numeric' });
+  const sameMonth = startD.getMonth() === endD.getMonth();
+  const thisWeek = toDateKey(weekStart(new Date())) === toDateKey(startD);
+  return thisWeek ? 'This week' : `${f(startD, true)} – ${f(endD, !sameMonth)}`;
+}
 
 export default function ExpensesScreen() {
   const params = useLocalSearchParams<{ add?: string; scope?: string }>();
@@ -72,12 +92,16 @@ export default function ExpensesScreen() {
   const familyId = family?.id ?? null;
   const effectiveScope: ExpenseScope = family ? scope : 'personal';
 
-  const monthKey = `${cursor.getFullYear()}-${cursor.getMonth()}`;
+  // Weekly view: load the month the week ends in (plus the one before, as always).
+  const wStart = weekStart(cursor);
+  const wEnd = addDays(wStart, 6);
+  const dataMonth = period === 'weekly' && wEnd <= new Date() ? wEnd : period === 'weekly' ? new Date() : cursor;
+  const monthKey = `${dataMonth.getFullYear()}-${dataMonth.getMonth()}`;
 
   useFocusEffect(
     useCallback(() => {
       if (user) {
-        load(user.id, familyId, cursor);
+        load(user.id, familyId, dataMonth);
         loadBudgets(user.id, familyId);
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -131,8 +155,33 @@ export default function ExpensesScreen() {
   const daysLeft = isCurrentMonth ? days - new Date().getDate() + 1 : 0;
   const perDayLeft = budgetLimit > 0 && daysLeft > 0 ? Math.max(0, budgetLimit - monthTotal) / daysLeft : 0;
 
-  const periodItems = period === 'daily' ? dayItems : monthItems;
-  const periodTotal = period === 'daily' ? dayTotal : monthTotal;
+  // Week (Mon–Sun) containing the cursor
+  const weekStartKey = toDateKey(wStart);
+  const weekEndKey = toDateKey(wEnd);
+  const weekItems = useMemo(
+    () => scoped.filter((e) => e.spent_on >= weekStartKey && e.spent_on <= weekEndKey),
+    [scoped, weekStartKey, weekEndKey]
+  );
+  const weekTotal = sumAmounts(weekItems);
+  const prevWeekStartKey = toDateKey(addDays(wStart, -7));
+  const prevWeekEndKey = toDateKey(addDays(wStart, -1));
+  const prevWeekTotal = sumAmounts(scoped.filter((e) => e.spent_on >= prevWeekStartKey && e.spent_on <= prevWeekEndKey));
+  const weekChangePct = prevWeekTotal > 0 ? ((weekTotal - prevWeekTotal) / prevWeekTotal) * 100 : null;
+  const weekElapsed = todayKey > weekEndKey ? 7 : todayKey < weekStartKey ? 0 : Math.round((fromDateKey(todayKey).getTime() - wStart.getTime()) / 86400000) + 1;
+  const weekBars = useMemo(() => {
+    const arr = [0, 0, 0, 0, 0, 0, 0];
+    weekItems.forEach((e) => {
+      const i = Math.round((fromDateKey(e.spent_on).getTime() - wStart.getTime()) / 86400000);
+      if (i >= 0 && i < 7) arr[i] += Number(e.amount);
+    });
+    return arr;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [weekItems, weekStartKey]);
+  const maxWeekBar = Math.max(1, ...weekBars);
+
+  const periodItems = period === 'daily' ? dayItems : period === 'weekly' ? weekItems : monthItems;
+  const periodTotal = period === 'daily' ? dayTotal : period === 'weekly' ? weekTotal : monthTotal;
+  const periodLabel = period === 'daily' ? formatDayLabel(dayKey) : period === 'weekly' ? weekLabel(wStart) : formatMonthLabel(cursor);
 
   // Inspect one member's spending (family view): filters categories + transactions.
   const [memberFilter, setMemberFilter] = useState<string | null>(null);
@@ -205,11 +254,12 @@ export default function ExpensesScreen() {
   const shift = (dir: -1 | 1) => {
     const d = new Date(cursor);
     if (period === 'daily') d.setDate(d.getDate() + dir);
+    else if (period === 'weekly') d.setDate(d.getDate() + dir * 7);
     else d.setMonth(d.getMonth() + dir, 1);
     setCursor(d);
   };
   const canGoForward =
-    period === 'daily' ? dayKey < todayKey : cursor.getFullYear() * 12 + cursor.getMonth() < new Date().getFullYear() * 12 + new Date().getMonth();
+    period === 'daily' ? dayKey < todayKey : period === 'weekly' ? weekEndKey < todayKey : cursor.getFullYear() * 12 + cursor.getMonth() < new Date().getFullYear() * 12 + new Date().getMonth();
 
   function openAdd(forceScope?: ExpenseScope) {
     setAmount('');
@@ -391,16 +441,16 @@ export default function ExpensesScreen() {
         {/* Period + navigator */}
         <View style={styles.periodRow}>
           <View style={styles.pills}>
-            {(['daily', 'monthly'] as Period[]).map((p) => (
+            {(['daily', 'weekly', 'monthly'] as Period[]).map((p) => (
               <TouchableOpacity
                 key={p}
                 style={[styles.pill, period === p && styles.pillActive]}
                 onPress={() => {
                   setPeriod(p);
-                  if (p === 'daily' && !isCurrentMonth) setCursor(fromDateKey(end));
+                  if (p !== 'monthly' && !isCurrentMonth) setCursor(fromDateKey(end));
                 }}
               >
-                <Text style={[styles.pillText, period === p && styles.pillTextActive]}>{p === 'daily' ? 'Daily' : 'Monthly'}</Text>
+                <Text style={[styles.pillText, period === p && styles.pillTextActive]}>{p === 'daily' ? 'Daily' : p === 'weekly' ? 'Weekly' : 'Monthly'}</Text>
               </TouchableOpacity>
             ))}
           </View>
@@ -409,7 +459,7 @@ export default function ExpensesScreen() {
               <ChevronLeft size={18} color={colors.neutral[700]} strokeWidth={2.2} />
             </TouchableOpacity>
             <Text style={styles.navLabel} numberOfLines={1}>
-              {period === 'daily' ? formatDayLabel(dayKey) : formatMonthLabel(cursor)}
+              {periodLabel}
             </Text>
             <TouchableOpacity onPress={() => canGoForward && shift(1)} hitSlop={10} style={[styles.navBtn, !canGoForward && { opacity: 0.3 }]}>
               <ChevronRight size={18} color={colors.neutral[700]} strokeWidth={2.2} />
@@ -420,11 +470,21 @@ export default function ExpensesScreen() {
         {/* Summary card */}
         <View style={styles.hero}>
           <Text style={styles.heroLabel}>
-            {effectiveScope === 'family' ? 'Family spending' : 'Your spending'} · {period === 'daily' ? formatDayLabel(dayKey) : formatMonthLabel(cursor)}
+            {effectiveScope === 'family' ? 'Family spending' : 'Your spending'} · {periodLabel}
           </Text>
           <Text style={styles.heroAmount}>{formatMoney(periodTotal)}</Text>
           <View style={styles.heroStats}>
-            {period === 'monthly' ? (
+            {period === 'weekly' ? (
+              <>
+                <HeroStat label="Daily average" value={formatMoney(Math.round(weekElapsed ? weekTotal / weekElapsed : 0), { compact: true })} />
+                <HeroStat label="Entries" value={String(weekItems.length)} />
+                <HeroStat
+                  label="vs last week"
+                  value={weekChangePct === null ? '—' : `${weekChangePct > 0 ? '+' : ''}${weekChangePct.toFixed(0)}%`}
+                  trend={weekChangePct === null ? undefined : weekChangePct > 0 ? 'up' : 'down'}
+                />
+              </>
+            ) : period === 'monthly' ? (
               <>
                 <HeroStat label="Daily average" value={formatMoney(Math.round(dailyAvg))} />
                 <HeroStat label="Entries" value={String(monthItems.length)} />
@@ -494,6 +554,49 @@ export default function ExpensesScreen() {
             </View>
             <ChevronRight size={18} color={colors.primary[600]} strokeWidth={2.2} />
           </TouchableOpacity>
+        )}
+
+        {/* Week chart: Mon–Sun */}
+        {period === 'weekly' && (
+          <View style={styles.card}>
+            <View style={styles.cardHeader}>
+              <Text style={styles.cardTitle}>Day by day</Text>
+              <Text style={styles.cardMeta}>Last week {formatMoney(prevWeekTotal, { compact: true })}</Text>
+            </View>
+            <View style={styles.weekBars}>
+              {weekBars.map((v, i) => {
+                const key = toDateKey(addDays(wStart, i));
+                const isToday = key === todayKey;
+                return (
+                  <TouchableOpacity
+                    key={i}
+                    style={styles.weekCol}
+                    disabled={key > todayKey}
+                    onPress={() => {
+                      setPeriod('daily');
+                      setCursor(fromDateKey(key));
+                    }}
+                  >
+                    <Text style={styles.weekAmt} numberOfLines={1}>
+                      {v > 0 ? formatMoney(v, { compact: true }).replace(/^Rs\. /, '') : ''}
+                    </Text>
+                    <View
+                      style={[
+                        styles.weekBar,
+                        {
+                          height: v > 0 ? Math.max(6, (v / maxWeekBar) * 90) : 3,
+                          backgroundColor: v > 0 ? (isToday ? colors.primary[500] : colors.secondary[400]) : colors.neutral[200],
+                        },
+                      ]}
+                    />
+                    <Text style={[styles.weekDay, isToday && { color: colors.primary[600], fontFamily: typography.fontFamilyBold }]}>
+                      {DAY_NAMES[i]}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
         )}
 
         {/* Month daily chart */}
@@ -897,6 +1000,11 @@ const cardShadow = {
 };
 
 const styles = StyleSheet.create({
+  weekBars: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', height: 130, marginTop: 8 },
+  weekCol: { flex: 1, alignItems: 'center', justifyContent: 'flex-end' },
+  weekAmt: { fontSize: 10, fontFamily: typography.fontFamilyMedium, color: colors.neutral[500], marginBottom: 4 },
+  weekBar: { width: '58%', borderRadius: 6 },
+  weekDay: { fontSize: 11.5, fontFamily: typography.fontFamilyMedium, color: colors.neutral[500], marginTop: 6 },
   container: { flex: 1, backgroundColor: colors.neutral[50] },
   scroll: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxl + 40 },
   header: {

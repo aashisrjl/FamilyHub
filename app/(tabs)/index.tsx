@@ -38,6 +38,9 @@ import { inScope,
 import type { Task } from '@/lib/types';
 import { Avatar } from '@/components/Avatar';
 import { SosCard } from '@/components/SosCard';
+import { FeatureBar } from '@/components/FeatureBar';
+import { AlarmPill } from '@/components/AlarmPill';
+import { TimerPill } from '@/components/TimerPill';
 import { ModeSwitch } from '@/components/ModeSwitch';
 import { useAppMode } from '@/lib/mode-store';
 import { useInvitationStore } from '@/lib/invitations';
@@ -164,9 +167,15 @@ export default function HomeScreen() {
             {profile?.display_name ?? 'there'}
           </Text>
         </View>
+        <View style={styles.headerPills}>
+          <AlarmPill />
+          <TimerPill />
+        </View>
       </View>
 
       <ModeSwitch />
+
+      <FeatureBar />
 
       {pendingInvites.length > 0 && (
         <TouchableOpacity style={styles.inviteBanner} onPress={() => router.push('/(tabs)/members')} activeOpacity={0.85}>
@@ -458,6 +467,7 @@ const styles = StyleSheet.create({
     paddingTop: spacing.xl + spacing.md,
     paddingBottom: spacing.lg,
   },
+  headerPills: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   greeting: { fontSize: 14, fontFamily: typography.fontFamilyMedium, color: colors.neutral[500] },
   userName: { fontSize: 26, lineHeight: 32, fontFamily: typography.fontFamilyBold, color: colors.neutral[900] },
   familyBadge: {

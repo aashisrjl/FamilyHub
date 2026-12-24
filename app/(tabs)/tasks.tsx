@@ -11,10 +11,9 @@ import {
   ScrollView,
 } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { TimerPill } from '@/components/TimerPill';
+import { TaskReminderButton } from '@/components/TaskReminderButton';
 import { onSynced, queueChange, useSyncStore, uuid } from '@/lib/offline';
 import { cachedTasks, loadTasksOffline, sortTasks } from '@/lib/task-sync';
-import { AlarmPill } from '@/components/AlarmPill';
 import { useAuthStore } from '@/lib/auth-store';
 import { useFamilyStore } from '@/lib/family-store';
 import { supabase } from '@/lib/supabase';
@@ -429,8 +428,7 @@ export default function TasksScreen() {
           <Text style={styles.screenTitle}>Tasks</Text>
         </View>
         <View style={styles.headerActions}>
-          <AlarmPill />
-          <TimerPill />
+          <TaskReminderButton />
           <View style={styles.viewToggle}>
             <TouchableOpacity
               style={[styles.viewBtn, view === 'list' && styles.viewBtnActive]}

@@ -27,7 +27,8 @@
         "android.permission.USE_EXACT_ALARM",
         "android.permission.VIBRATE",
         "android.permission.RECEIVE_BOOT_COMPLETED",
-        "android.permission.WAKE_LOCK"
+        "android.permission.WAKE_LOCK",
+        "READ_CONTACTS"
       ],
       "package": "com.aashisrjl.familyhub"
     },
@@ -83,6 +84,12 @@
             "./assets/sounds/alarm_siren.wav",
             "./assets/sounds/alarm_bell.wav"
           ]
+        }
+      ],
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "FamilyHub uses your contacts so you can pick a number to share with your family."
         }
       ]
     ],

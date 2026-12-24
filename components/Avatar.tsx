@@ -4,13 +4,15 @@ import { useAuthStore } from '@/lib/auth-store';
 import { useFamilyStore } from '@/lib/family-store';
 import { colors, typography, radius, spacing } from '@/lib/theme';
 import { getInitials } from '@/lib/helpers';
-import type { MemberStatus } from '@/lib/types';
+import type { MemberStatus, ShownStatus } from '@/lib/types';
+import { shownStatus, usePresenceVersion } from '@/lib/presence';
 import { statusColors } from '@/lib/theme';
 
 interface AvatarProps {
   name: string;
   size?: number;
-  status?: MemberStatus | null;
+  /** Chosen status; shown as offline when that member isn't connected. */
+  status?: MemberStatus | ShownStatus | null;
   colorIndex?: number;
   /** Photo URL; if omitted, looked up from `userId` (you or a family member). */
   uri?: string | null;
@@ -42,7 +44,10 @@ export function Avatar({ name, size = 44, status = null, colorIndex = 0, uri, us
   const bg = avatarColors[colorIndex % avatarColors.length];
   const initials = getInitials(name);
   const fontSize = size * 0.38;
-  const sc = status ? statusColors[status] : null;
+  usePresenceVersion();
+  const myId = useAuthStore((st) => st.user?.id);
+  const effective = status && userId && status !== 'offline' ? shownStatus({ id: userId, status: status as MemberStatus }, myId) : status;
+  const sc = effective ? statusColors[effective] : null;
 
   return (
     <View style={styles.wrapper}>
