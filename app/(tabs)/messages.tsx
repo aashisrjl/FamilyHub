@@ -1,10 +1,10 @@
+import { KeyboardAvoider } from '@/components/Keyboard';
 import { useCallback, useEffect, useMemo, useRef, useState, memo } from 'react';
 import {
   ActivityIndicator,
   Alert,
   FlatList,
   Image,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -393,7 +393,7 @@ export default function MessagesScreen() {
   }
 
   return (
-    <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoider style={styles.container}>
       {/* Header */}
       <View style={styles.header}>
         <Text style={styles.screenTitle}>Chat</Text>
@@ -521,7 +521,7 @@ export default function MessagesScreen() {
           </TouchableOpacity>
         </Pressable>
       </Modal>
-    </KeyboardAvoidingView>
+    </KeyboardAvoider>
   );
 }
 

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
-  KeyboardAvoidingView,
   Platform,
   ScrollView,
   StyleSheet,
@@ -354,8 +353,7 @@ export default function MoneyScreen() {
       {/* Entry details + record a return */}
       <ModalBase visible={!!selected} onClose={() => setSelectedId(null)} title={selected ? `${selected.person_name} ${words(selected)}` : ''}>
         {selected && (
-          <KeyboardAvoidingView behavior={Platform.OS === 'web' ? undefined : 'padding'}>
-            <ScrollView style={{ maxHeight: 520 }} keyboardShouldPersistTaps="handled">
+          <>
               <Text style={styles.bigAmount}>{formatMoney(remainingOf(selected))}</Text>
               <Text style={styles.detailLine}>
                 {kindMeta[selected.kind].label} · {formatMoney(selected.amount)} on {shortDate(selected.given_on)}
@@ -442,15 +440,13 @@ export default function MoneyScreen() {
                   <Text style={[styles.detailActionText, { color: colors.error[600] }]}>Delete</Text>
                 </TouchableOpacity>
               </View>
-            </ScrollView>
-          </KeyboardAvoidingView>
+          </>
         )}
       </ModalBase>
 
       {/* Add / edit */}
       <ModalBase visible={formOpen} onClose={() => setFormOpen(false)} title={editingId ? 'Edit entry' : 'Add money to track'}>
-        <KeyboardAvoidingView behavior={Platform.OS === 'web' ? undefined : 'padding'}>
-          <ScrollView style={{ maxHeight: 560 }} keyboardShouldPersistTaps="handled">
+        <>
             <View style={styles.segment}>
               {(['to_get', 'to_give'] as MoneyDirection[]).map((d) => (
                 <TouchableOpacity
@@ -560,8 +556,7 @@ export default function MoneyScreen() {
             <View style={{ marginTop: spacing.lg, paddingBottom: spacing.md }}>
               <Button label={editingId ? 'Save changes' : 'Add'} onPress={saveForm} fullWidth size="lg" />
             </View>
-          </ScrollView>
-        </KeyboardAvoidingView>
+        </>
       </ModalBase>
     </View>
   );

@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { KeyboardScrollView, useKeyboardOverlap } from '@/components/Keyboard';
+import { useEffect, useState, useRef } from 'react';
 import {
   Alert,
   Modal,
@@ -9,7 +11,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  View, Linking
+  View, Linking, useWindowDimensions
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -282,6 +284,10 @@ function AlarmEditor({
     alarm?.customToneUri ? { uri: alarm.customToneUri, name: alarm.customToneName ?? 'My tone' } : null
   );
   const preview = useTonePreview();
+  const sheetRef = useRef<View>(null);
+  const kbLift = useKeyboardOverlap(sheetRef);
+  const { height: winH } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const [mission, setMission] = useState<AlarmMission>(alarm?.mission ?? 'keyword');
   const [snoozeMinutes, setSnoozeMinutes] = useState<number>(alarm?.snoozeMinutes ?? 10);
   const [photoRef, setPhotoRef] = useState<PhotoSignature | null>(alarm?.photoRef ?? null);
@@ -360,10 +366,14 @@ function AlarmEditor({
   };
 
   return (
-    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>
       <View style={styles.sheetBackdrop}>
-        <View style={styles.sheet}>
-          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 18 }}>
+        <View
+          ref={sheetRef}
+          collapsable={false}
+          style={[styles.sheet, kbLift > 0 && { marginBottom: kbLift, maxHeight: winH - kbLift - insets.top - 12, paddingBottom: 16 }]}
+        >
+          <KeyboardScrollView contentContainerStyle={{ gap: 18 }} keyboardSpace={false}>
             <Text style={styles.sheetTitle}>{alarm ? 'Edit alarm' : 'New alarm'}</Text>
             <ScopeSwitch value={scope} onChange={setScope} familyDisabled={!familyId} />
             {scope === 'family' && (
@@ -561,7 +571,7 @@ function AlarmEditor({
                 </LinearGradient>
               </TouchableOpacity>
             </View>
-          </ScrollView>
+          </KeyboardScrollView>
         </View>
       </View>
     </Modal>

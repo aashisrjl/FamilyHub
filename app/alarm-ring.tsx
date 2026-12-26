@@ -1,10 +1,10 @@
+import { KeyboardAvoider } from '@/components/Keyboard';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   AppState,
   BackHandler,
   Easing,
-  KeyboardAvoidingView,
   Platform,
   StyleSheet,
   Text,
@@ -204,7 +204,7 @@ export default function AlarmRing() {
 
   return (
     <LinearGradient colors={['#2A0A12', '#4A0F1E', '#7A1E2C']} start={{ x: 0, y: 0 }} end={{ x: 0.6, y: 1 }} style={styles.fill}>
-      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.fill}>
+      <KeyboardAvoider style={styles.fill}>
         <View style={styles.top}>
           <View style={styles.iconWrap}>
             <Animated.View style={[styles.glow, { opacity: glow, transform: [{ scale }] }]} />
@@ -305,7 +305,7 @@ export default function AlarmRing() {
           </Text>
         </View>
         )}
-      </KeyboardAvoidingView>
+      </KeyboardAvoider>
     </LinearGradient>
   );
 }

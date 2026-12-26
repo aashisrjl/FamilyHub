@@ -6,7 +6,6 @@ import {
   TouchableOpacity,
   TextInput,
   Platform,
-  KeyboardAvoidingView,
   Alert,
   ScrollView,
 } from 'react-native';
@@ -589,8 +588,7 @@ export default function TasksScreen() {
         onClose={() => setShowAddModal(false)}
         title={editingTask ? 'Edit task' : tab === 'shared' ? 'New Family Task' : 'New Personal Task'}
       >
-        <KeyboardAvoidingView behavior={Platform.OS === 'web' ? undefined : 'padding'}>
-          <ScrollView showsVerticalScrollIndicator={false}>
+        <>
             <Text style={styles.fieldLabel}>Task Title</Text>
             <TextInput
               style={styles.textInput}
@@ -707,8 +705,7 @@ export default function TasksScreen() {
                 </TouchableOpacity>
               )}
             </View>
-          </ScrollView>
-        </KeyboardAvoidingView>
+        </>
       </ModalBase>
     </View>
   );

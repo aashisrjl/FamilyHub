@@ -1,3 +1,4 @@
+import { KeyboardScrollView } from '@/components/Keyboard';
 import { useEffect, useState } from 'react';
 import {
   StyleSheet,
@@ -5,7 +6,6 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  KeyboardAvoidingView,
   Platform,
   ScrollView,
   Image,
@@ -118,11 +118,8 @@ export default function AuthScreen() {
   const displayError = localError || error;
 
   return (
-    <KeyboardAvoidingView
-      style={styles.container}
-      behavior={Platform.OS === 'web' ? undefined : 'padding'}
-    >
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+    <View style={styles.container}>
+      <KeyboardScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
         <View style={styles.header}>
           <Image
             source={require('@/assets/images/icon.png')}
@@ -236,8 +233,8 @@ export default function AuthScreen() {
             ? "Don't have an account? Tap Create Account above."
             : 'Already have an account? Tap Sign In above.'}
         </Text>
-      </ScrollView>
-    </KeyboardAvoidingView>
+      </KeyboardScrollView>
+    </View>
   );
 }
 

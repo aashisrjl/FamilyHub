@@ -8,7 +8,6 @@ import {
   ScrollView,
   TextInput,
   Platform,
-  KeyboardAvoidingView,
   Alert,
 } from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -824,8 +823,7 @@ export default function ExpensesScreen() {
 
       {/* Add expense sheet */}
       <ModalBase visible={showAdd} onClose={() => setShowAdd(false)} title={editingId ? 'Edit expense' : 'Add expense'}>
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-          <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+        <>
             <View style={styles.amountWrap}>
               <Text style={styles.amountPrefix}>{CURRENCY}</Text>
               <TextInput
@@ -938,8 +936,7 @@ export default function ExpensesScreen() {
                 </TouchableOpacity>
               )}
             </View>
-          </ScrollView>
-        </KeyboardAvoidingView>
+        </>
       </ModalBase>
 
       {/* Budget sheet */}
@@ -948,8 +945,7 @@ export default function ExpensesScreen() {
         onClose={() => setShowBudget(false)}
         title={effectiveScope === 'family' ? 'Family budget' : 'Personal budget'}
       >
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-          <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+        <>
             <Text style={styles.budgetIntro}>
               Limits repeat every month.{' '}
               {effectiveScope === 'family' ? 'Everyone in the family shares this budget.' : 'Only you can see this budget.'}{' '}
@@ -995,8 +991,7 @@ export default function ExpensesScreen() {
             <View style={{ marginTop: spacing.lg, paddingBottom: spacing.md }}>
               <Button label="Save budget" onPress={handleSaveBudget} loading={budgetSaving} fullWidth size="lg" />
             </View>
-          </ScrollView>
-        </KeyboardAvoidingView>
+        </>
       </ModalBase>
     </View>
   );
