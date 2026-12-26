@@ -1,3 +1,4 @@
+import { summarize, useMoneyStore } from '@/lib/money';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   StyleSheet,
@@ -10,9 +11,10 @@ import {
   KeyboardAvoidingView,
   Alert,
 } from 'react-native';
-import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Haptics from 'expo-haptics';
-import { Plus, ChevronLeft, ChevronRight, Trash2, Wallet, Users, User as UserIcon, TrendingUp, TrendingDown, Target, Pencil, X } from 'lucide-react-native';
+import { Plus, ChevronLeft, ChevronRight, Trash2, Wallet, Users, User as UserIcon, TrendingUp, TrendingDown, Target, Pencil, X, HandCoins
+} from 'lucide-react-native';
 import { useAuthStore } from '@/lib/auth-store';
 import { useFamilyStore } from '@/lib/family-store';
 import { colors, typography, radius, spacing } from '@/lib/theme';
@@ -65,6 +67,7 @@ function weekLabel(startD: Date): string {
 }
 
 export default function ExpensesScreen() {
+  const router = useRouter();
   const params = useLocalSearchParams<{ add?: string; scope?: string }>();
   const { user } = useAuthStore();
   const { family, members } = useFamilyStore();
@@ -91,6 +94,11 @@ export default function ExpensesScreen() {
 
   const familyId = family?.id ?? null;
   const effectiveScope: ExpenseScope = family ? scope : 'personal';
+  const moneyEntries = useMoneyStore((st) => (user?.id ? st.byUser[user.id] : undefined));
+  const moneySum = useMemo(() => summarize(moneyEntries ?? []), [moneyEntries]);
+  useEffect(() => {
+    if (user?.id) useMoneyStore.getState().load(user.id);
+  }, [user?.id]);
 
   // Weekly view: load the month the week ends in (plus the one before, as always).
   const wStart = weekStart(cursor);
@@ -503,6 +511,24 @@ export default function ExpensesScreen() {
             )}
           </View>
         </View>
+
+        {/* Money to get back */}
+        <TouchableOpacity style={styles.oweCard} onPress={() => router.push('/money')} activeOpacity={0.85}>
+          <View style={styles.oweIcon}>
+            <HandCoins size={18} color={colors.success[700]} strokeWidth={2.2} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.oweTitle}>
+              {moneySum.toGet > 0 ? `${formatMoney(moneySum.toGet)} to get back` : 'Money to get back'}
+            </Text>
+            <Text style={styles.oweSub}>
+              {moneySum.toGet > 0 || moneySum.toGive > 0
+                ? `${moneySum.people.filter((p) => p.toGet > 0).length} owe you${moneySum.toGive > 0 ? ` · you owe ${formatMoney(moneySum.toGive)}` : ''}${moneySum.overdue > 0 ? ' · some overdue' : ''}`
+                : 'Track money you lent or paid for someone'}
+            </Text>
+          </View>
+          <ChevronRight size={18} color={colors.neutral[400]} strokeWidth={2.2} />
+        </TouchableOpacity>
 
         {/* Budget */}
         {budgetLimit > 0 ? (
@@ -1000,6 +1026,10 @@ const cardShadow = {
 };
 
 const styles = StyleSheet.create({
+  oweCard: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, backgroundColor: colors.neutral[0], borderRadius: radius.lg, padding: spacing.md, marginBottom: spacing.md, borderWidth: 1, borderColor: colors.neutral[100] },
+  oweIcon: { width: 38, height: 38, borderRadius: 19, backgroundColor: colors.success[50], alignItems: 'center', justifyContent: 'center' },
+  oweTitle: { fontSize: 15, fontFamily: typography.fontFamilyBold, color: colors.neutral[900] },
+  oweSub: { fontSize: 12.5, fontFamily: typography.fontFamilyRegular, color: colors.neutral[500], marginTop: 2 },
   weekBars: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', height: 130, marginTop: 8 },
   weekCol: { flex: 1, alignItems: 'center', justifyContent: 'flex-end' },
   weekAmt: { fontSize: 10, fontFamily: typography.fontFamilyMedium, color: colors.neutral[500], marginBottom: 4 },

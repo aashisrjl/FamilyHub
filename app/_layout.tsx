@@ -69,6 +69,7 @@ export default function RootLayout() {
         <Stack.Screen name="alarm-ring" options={{ animation: 'fade', gestureEnabled: false }} />
         <Stack.Screen name="timer" options={{ animation: 'slide_from_bottom' }} />
         <Stack.Screen name="contacts" />
+        <Stack.Screen name="money" />
         <Stack.Screen name="+not-found" />
       </Stack>
       <StatusBar style="auto" />

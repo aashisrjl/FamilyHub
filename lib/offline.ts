@@ -16,7 +16,7 @@ import type { Expense, Task, Budget, Family, Profile } from './types';
  * - The last lists seen are cached on the phone, so screens work offline.
  */
 
-export type SyncTable = 'tasks' | 'expenses';
+export type SyncTable = 'tasks' | 'expenses' | 'money_owed';
 type OpKind = 'insert' | 'update' | 'delete';
 
 export interface OutboxOp {

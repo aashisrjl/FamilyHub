@@ -6,6 +6,8 @@ import type { Profile } from './types';
 import { registerForPushNotificationsAsync } from './push-notifications';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncStore } from './offline';
+import { useMoneyStore } from './money';
+import { useContactsStore } from './contacts';
 
 /**
  * The sign-in Supabase keeps on the phone. Offline, an expired token can't be
@@ -196,6 +198,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     await supabase.auth.signOut();
     // Don't leave this account's offline copy on the phone for the next person.
     useSyncStore.setState({ outbox: [], tasks: {}, expenses: {}, budgets: {}, profile: {}, family: {} });
+    useMoneyStore.setState({ byUser: {} });
+    useContactsStore.setState({ byFamily: {} });
     set({ session: null, user: null, profile: null });
   },
 

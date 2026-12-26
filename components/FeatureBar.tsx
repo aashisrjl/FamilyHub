@@ -1,12 +1,13 @@
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useRouter, type Href } from 'expo-router';
-import { AlarmClock, BookUser, ListChecks, MessageCircle, Timer, User, Users, Wallet } from 'lucide-react-native';
+import { AlarmClock, BookUser, HandCoins, ListChecks, MessageCircle, Timer, User, Users, Wallet } from 'lucide-react-native';
 import { colors, radius, spacing, typography } from '@/lib/theme';
 
 type Feature = { label: string; href: Href; Icon: typeof Wallet; color: string; bg: string };
 
 const FEATURES: Feature[] = [
   { label: 'Expenses', href: '/(tabs)/expenses', Icon: Wallet, color: colors.primary[600], bg: colors.primary[50] },
+  { label: 'To get', href: '/money', Icon: HandCoins, color: colors.success[700], bg: colors.success[50] },
   { label: 'Tasks', href: '/(tabs)/tasks', Icon: ListChecks, color: colors.accent[600], bg: colors.accent[50] },
   { label: 'Stopwatch', href: '/timer', Icon: Timer, color: '#6D4AFF', bg: '#F2EEFF' },
   { label: 'Alarms', href: '/alarms', Icon: AlarmClock, color: colors.error[600], bg: colors.error[50] },

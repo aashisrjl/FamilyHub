@@ -8,6 +8,7 @@ import * as Notifications from 'expo-notifications';
 import { useSyncStore, withPending } from './offline';
 import { useAuthStore } from './auth-store';
 import type { Task } from './types';
+import { watchMoneyReminders } from './money';
 
 /**
  * Reminders for unfinished tasks, scheduled on the phone itself (they work
@@ -197,6 +198,8 @@ export function useTaskReminders() {
       timer = setTimeout(() => rescheduleTaskReminders(userId), 1500);
     };
     soon();
+    ensureChannel().catch(() => {});
+    const stopMoney = watchMoneyReminders(userId);
     const unsubTasks = useSyncStore.subscribe((s, prev) => {
       if (s.tasks !== prev.tasks || s.outbox !== prev.outbox) soon();
     });
@@ -206,6 +209,7 @@ export function useTaskReminders() {
       if (timer) clearTimeout(timer);
       unsubTasks();
       unsubCfg();
+      stopMoney();
       app.remove();
     };
   }, [userId]);
@@ -215,6 +219,7 @@ export function useTaskReminders() {
     const sub = Notifications.addNotificationResponseReceivedListener((r) => {
       const kind = (r.notification.request.content.data as { kind?: string } | undefined)?.kind;
       if (kind === 'task-reminder') router.push('/(tabs)/tasks');
+      if (kind === 'money-reminder') router.push('/money');
     });
     return () => sub.remove();
   }, [router]);
