@@ -21,6 +21,7 @@ import { ActivityIndicator, Image, TouchableOpacity } from 'react-native';
 import { photoSignature, takeMissionPhoto } from '@/lib/photo-match';
 import { typography } from '@/lib/theme';
 import { dismissShownAlarmNotifications, formatAlarmTime, KEYWORD_LENGTH, useAlarmStore } from '@/lib/alarm-store';
+import { nativeAlarmAvailable, nativeRingingId, showOverLockScreen } from '@/modules/strict-alarm';
 import { playChime } from '@/lib/sound-notifications';
 import { TONES, toneSource } from '@/lib/alarm-tones';
 
@@ -39,6 +40,12 @@ function useAlarmSound(active: boolean, source: any) {
     let fallback: ReturnType<typeof setInterval> | null = null;
 
     (async () => {
+      // The built-in Android alarm may already be sounding (it keeps going
+      // when the app is closed): don't play a second tone on top of it.
+      if (nativeAlarmAvailable) {
+        await new Promise((r) => setTimeout(r, 1500));
+        if (cancelled || nativeRingingId()) return;
+      }
       if (Platform.OS === 'web') {
         try {
           const pick = (x: any) => (typeof x === 'string' ? x : x?.uri ?? x?.default);
@@ -105,6 +112,13 @@ export default function AlarmRing() {
 
   const source = useMemo(() => toneSource(alarm?.tone, alarm?.customToneUri), [alarm?.tone, alarm?.customToneUri]);
   useAlarmSound(!!ringing, source);
+
+  // show the ring screen over the lock screen while it rings
+  useEffect(() => {
+    if (!ringing) return;
+    showOverLockScreen(true);
+    return () => showOverLockScreen(false);
+  }, [ringing]);
 
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);

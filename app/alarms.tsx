@@ -1,5 +1,6 @@
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardScrollView, useKeyboardOverlap } from '@/components/Keyboard';
+import { canShowFullScreen, openFullScreenSettings } from '@/modules/strict-alarm';
 import { useEffect, useState, useRef } from 'react';
 import {
   Alert,
@@ -11,7 +12,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  View, Linking, useWindowDimensions
+  View, Linking, useWindowDimensions, AppState
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
@@ -106,6 +107,11 @@ export default function AlarmsScreen() {
   const members = useFamilyStore((s) => s.members);
   const myId = useAuthStore((s) => s.user?.id ?? null);
   const [tab, setTab] = useState<AlarmScope>('personal');
+  const [fullScreenOk, setFullScreenOk] = useState(() => canShowFullScreen());
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (st) => st === 'active' && setFullScreenOk(canShowFullScreen()));
+    return () => sub.remove();
+  }, []);
   const whoSet = (a: Alarm) =>
     a.createdBy === myId ? 'you' : members.find((m) => m.id === a.createdBy)?.display_name?.split(' ')[0] ?? 'family';
   const [, tick] = useState(0);
@@ -154,6 +160,15 @@ export default function AlarmsScreen() {
               : 'Works offline. Saved on this phone and rung by the system, even when the app is closed.'}
           </Text>
         </View>
+
+        {Platform.OS === 'android' && !fullScreenOk && (
+          <TouchableOpacity style={styles.offline} onPress={openFullScreenSettings} activeOpacity={0.8}>
+            <Bell size={14} color={MUTED} />
+            <Text style={styles.offlineText}>
+              Let alarms open full screen over the lock screen: tap, then turn on <Text style={{ color: INK, fontFamily: typography.fontFamilyBold }}>Allow full screen notifications</Text>.
+            </Text>
+          </TouchableOpacity>
+        )}
 
         {Platform.OS === 'android' && (
           <TouchableOpacity style={styles.offline} onPress={() => Linking.openSettings().catch(() => {})} activeOpacity={0.8}>

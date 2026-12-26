@@ -6,13 +6,16 @@ import * as Notifications from 'expo-notifications';
 import { supabase } from './supabase';
 import { TONES, builtInTone, channelForTone, type ToneId } from './alarm-tones';
 import { comparePhotos, type MatchResult, type PhotoSignature } from './photo-signature';
+import { nativeAlarmAvailable, nativeRingingId, setNativeAlarms, stopNativeRinging, type NativeAlarm } from '@/modules/strict-alarm';
 
 /**
  * Strict alarm clock. Everything lives on the phone (no internet needed):
  * alarms are saved in local storage and rung by notifications scheduled
  * with the system alarm manager. An alarm only stops when its 10-character
- * keyword is typed in the app; until then it keeps re-ringing for 30 minutes
- * even if the app is closed or the notification is swiped away.
+ * keyword is typed in the app. On Android a strict alarm is also booked with
+ * the built-in alarm (modules/strict-alarm), which loops the tone and opens
+ * full screen even when the app is swiped away; the notifications are the
+ * backup there and the only ringer elsewhere.
  */
 
 export const KEYWORD_LENGTH = 10;
@@ -22,6 +25,10 @@ export const KEYWORD_LENGTH = 10;
  * was swiped away (the app's own looping sound dies with the app).
  */
 const NUDGE_MINUTES = Array.from({ length: 31 }, (_, i) => i);
+// With the built-in Android alarm (modules/strict-alarm) ringing non-stop,
+// notifications are only a backup and a reminder in the tray.
+const BACKUP_MINUTES = [0, 5, 10, 15, 20, 25, 30];
+const strictNudges = () => (nativeAlarmAvailable ? BACKUP_MINUTES : NUDGE_MINUTES);
 /** Android lets an app schedule ~500 alarms; keep alarm rings well under that. */
 const SCHEDULE_BUDGET = 380;
 /** Normal alarms ring a few times if ignored, then give up. */
@@ -260,6 +267,8 @@ async function endOccurrence(r: Ringing, snoozing: boolean, next?: Snooze) {
   const cutoff = Date.now() - 3 * 24 * 3600 * 1000;
   const stopped = Object.fromEntries(Object.entries(st.stopped).filter(([, at]) => at > cutoff));
   stopped[keyOf(r.alarmId, r.occurrence)] = Date.now();
+  // the built-in alarm keeps sounding until told this ring is over
+  if (nativeRingingId()?.startsWith(`${r.alarmId}@`)) stopNativeRinging();
   store.setState((s) => ({
     ringing: s.ringing && s.ringing.alarmId === r.alarmId && s.ringing.occurrence === r.occurrence ? null : s.ringing,
     stopped,
@@ -468,16 +477,43 @@ export const useAlarmStore = create<AlarmState>()(
           await cancelAlarmNotifications();
           const now = Date.now();
           const { alarms, stopped, snoozes } = get();
-          const perRing = (a: Alarm) => (isStrict(a) ? NUDGE_MINUTES.length : NORMAL_NUDGES.length);
+          const perRing = (a: Alarm) => (isStrict(a) ? strictNudges().length : NORMAL_NUDGES.length);
           const load = alarms.filter((a) => a.enabled).reduce((n, a) => n + perRing(a), 0) || 1;
           const ahead = Math.max(1, Math.min(OCCURRENCES_AHEAD, Math.floor(SCHEDULE_BUDGET / load)));
-          for (const a of alarms) {
-            const strict = isStrict(a);
-            const occs = ringsFor(a, snoozes, now - RING_WINDOW_MS, now + 29 * 24 * 3600 * 1000)
+          const plan = alarms.map((a) => ({
+            a,
+            occs: ringsFor(a, snoozes, now - RING_WINDOW_MS, now + 29 * 24 * 3600 * 1000)
               .filter((o) => !stopped[keyOf(a.id, o)])
-              .slice(0, ahead);
+              .slice(0, ahead),
+          }));
+          // Strict alarms: book them with the built-in Android alarm first, so
+          // they ring non-stop even if the notifications below fail.
+          if (nativeAlarmAvailable) {
+            const native: NativeAlarm[] = [];
+            for (const { a, occs } of plan) {
+              if (!isStrict(a)) continue;
+              for (const occ of occs) {
+                if (occ <= now) continue;
+                native.push({
+                  id: keyOf(a.id, occ),
+                  at: occ,
+                  title: `⏰ ${describe(a)}${scopeOf(a) === 'family' ? ' · Family' : ''}`,
+                  body:
+                    a.mission === 'photo'
+                      ? 'Open FamilyHub and photograph your spot to stop it.'
+                      : 'Open FamilyHub and type your keyword to stop it.',
+                  tone: builtInTone(a.tone).file,
+                });
+              }
+            }
+            setNativeAlarms(native);
+            const sounding = nativeRingingId();
+            if (sounding && stopped[sounding]) stopNativeRinging();
+          }
+          for (const { a, occs } of plan) {
+            const strict = isStrict(a);
             for (const occ of occs) {
-              for (const m of strict ? NUDGE_MINUTES : NORMAL_NUDGES) {
+              for (const m of strict ? strictNudges() : NORMAL_NUDGES) {
                 const at = occ + m * 60 * 1000;
                 if (at <= now + 1000) continue;
                 await Notifications.scheduleNotificationAsync({

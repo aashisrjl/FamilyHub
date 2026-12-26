@@ -674,6 +674,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.sm,
+    // take the space that's left and wrap the text, so the button stays on screen
+    flex: 1,
+    minWidth: 0,
+    marginRight: spacing.sm,
   },
   settingLabel: {
     fontSize: 15,
@@ -795,6 +799,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   permissionBtn: {
+    flexShrink: 0,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.xs + 2,
     borderRadius: radius.sm,
@@ -815,6 +820,7 @@ const styles = StyleSheet.create({
     color: colors.success[700],
   },
   permissionBtnSuccess: {
+    flexShrink: 0,
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.xs + 2,
     borderRadius: radius.sm,
