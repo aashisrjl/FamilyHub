@@ -1,0 +1,17 @@
+# Builds an installable Android APK (the "preview" profile in eas.json)
+# every time code is pushed to main. Find the builds on expo.dev under
+# Workflows, or start one by hand with:
+#   npx eas-cli@latest workflow:run .eas/workflows/android-preview.yml
+name: Android preview build
+
+on:
+  push:
+    branches: ['main']
+
+jobs:
+  build_android:
+    name: Build Android APK
+    type: build
+    params:
+      platform: android
+      profile: preview
