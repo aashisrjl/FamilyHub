@@ -9,11 +9,11 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
-  View,
+  View, Linking
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
-import { AlarmClock, ChevronDown, ChevronLeft, ChevronUp, Dices, Camera, FolderOpen, KeyRound, Music, Pause, Play, Plus, Trash2, User, Users, WifiOff } from 'lucide-react-native';
+import { AlarmClock, Bell, ChevronDown, ChevronLeft, ChevronUp, Dices, Camera, FolderOpen, KeyRound, Music, Pause, Play, Plus, Trash2, User, Users, WifiOff } from 'lucide-react-native';
 import { typography } from '@/lib/theme';
 import {
   DAY_SHORT,
@@ -27,6 +27,8 @@ import {
   validKeyword,
   type Alarm,
   type AlarmScope,
+  type AlarmMission,
+  SNOOZE_CHOICES,
 } from '@/lib/alarm-store';
 import { useAuthStore } from '@/lib/auth-store';
 import { TONES, pickCustomTone, toneSource, useTonePreview, type ToneId } from '@/lib/alarm-tones';
@@ -151,6 +153,15 @@ export default function AlarmsScreen() {
           </Text>
         </View>
 
+        {Platform.OS === 'android' && (
+          <TouchableOpacity style={styles.offline} onPress={() => Linking.openSettings().catch(() => {})} activeOpacity={0.8}>
+            <Bell size={14} color={MUTED} />
+            <Text style={styles.offlineText}>
+              Alarm quiet after closing the app? Set FamilyHub's battery use to <Text style={{ color: INK, fontFamily: typography.fontFamilyBold }}>Unrestricted</Text> (and allow Autostart on Xiaomi / Oppo / Vivo). Tap to open settings.
+            </Text>
+          </TouchableOpacity>
+        )}
+
         <ScopeSwitch value={tab} onChange={setTab} />
         {tab === 'family' && (
           <Text style={styles.scopeNote}>
@@ -182,7 +193,7 @@ export default function AlarmsScreen() {
                   {describeDays(a.days)}
                   {next ? ` · ${untilText(next)}` : ''}
                   {scopeOf(a) === 'family' ? ` · set by ${whoSet(a)}` : ''}
-                  {a.mission === 'photo' ? ' · 📷 photo' : ''}
+                  {a.mission === 'photo' ? ' · 📷 photo' : a.mission === 'normal' ? ' · normal' : ' · strict'}
                   {` · ♪ ${a.tone === 'custom' ? a.customToneName ?? 'My tone' : TONES.find((t) => t.id === (a.tone ?? 'classic'))?.name}`}
                 </Text>
               </View>
@@ -271,7 +282,8 @@ function AlarmEditor({
     alarm?.customToneUri ? { uri: alarm.customToneUri, name: alarm.customToneName ?? 'My tone' } : null
   );
   const preview = useTonePreview();
-  const [mission, setMission] = useState<'keyword' | 'photo'>(alarm?.mission ?? 'keyword');
+  const [mission, setMission] = useState<AlarmMission>(alarm?.mission ?? 'keyword');
+  const [snoozeMinutes, setSnoozeMinutes] = useState<number>(alarm?.snoozeMinutes ?? 10);
   const [photoRef, setPhotoRef] = useState<PhotoSignature | null>(alarm?.photoRef ?? null);
   const [photoThumb, setPhotoThumb] = useState<string | null>(alarm?.photoPreview ?? null);
   const [photoBusy, setPhotoBusy] = useState(false);
@@ -294,7 +306,7 @@ function AlarmEditor({
       setPhotoBusy(false);
     }
   };
-  const photoOk = mission === 'keyword' || !!photoRef;
+  const photoOk = mission !== 'photo' || !!photoRef;
   // Your own file only lives on this phone, so family alarms use built-in tones.
   useEffect(() => {
     if (scope === 'family' && tone === 'custom') setTone('classic');
@@ -313,7 +325,7 @@ function AlarmEditor({
   };
 
   const hour24 = (hour12 % 12) + (pm ? 12 : 0);
-  const keyOk = validKeyword(keyword);
+  const keyOk = mission === 'normal' || validKeyword(keyword);
 
   const onSave = async () => {
     if (!keyOk || !photoOk) return;
@@ -333,6 +345,7 @@ function AlarmEditor({
           customToneUri: tone === 'custom' ? custom?.uri ?? null : null,
           customToneName: tone === 'custom' ? custom?.name ?? null : null,
           mission,
+          snoozeMinutes,
           photoRef: mission === 'photo' ? photoRef : null,
           photoPreview: mission === 'photo' ? photoThumb : null,
         },
@@ -450,10 +463,10 @@ function AlarmEditor({
             <View>
               <Text style={styles.fieldLabel}>Stop by</Text>
               <View style={styles.scopeRow}>
-                {(['keyword', 'photo'] as const).map((m) => {
+                {(['normal', 'keyword', 'photo'] as const).map((m) => {
                   const on = mission === m;
                   const disabled = m === 'photo' && scope === 'family';
-                  const Icon = m === 'keyword' ? KeyRound : Camera;
+                  const Icon = m === 'normal' ? Bell : m === 'keyword' ? KeyRound : Camera;
                   return (
                     <TouchableOpacity
                       key={m}
@@ -462,12 +475,27 @@ function AlarmEditor({
                       style={[styles.scopeBtn, on && styles.scopeOn, disabled && { opacity: 0.4 }]}
                     >
                       <Icon size={15} color={on ? '#1A0E06' : MUTED} />
-                      <Text style={[styles.scopeText, on && styles.scopeTextOn]}>{m === 'keyword' ? 'Keyword' : 'Photo mission'}</Text>
+                      <Text style={[styles.scopeText, on && styles.scopeTextOn]}>{m === 'normal' ? 'Normal' : m === 'keyword' ? 'Keyword' : 'Photo'}</Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
-              {scope === 'family' && <Text style={styles.keyHint}>Photo mission is for personal alarms (each home has its own spot).</Text>}
+              {mission === 'normal' ? (
+                <>
+                  <Text style={styles.keyHint}>Not strict: tap Stop or Snooze, on the alarm screen or right on the notification.</Text>
+                  <Text style={[styles.fieldLabel, { marginTop: 12 }]}>Snooze for</Text>
+                  <View style={styles.scopeRow}>
+                    {SNOOZE_CHOICES.map((n) => (
+                      <TouchableOpacity key={n} onPress={() => setSnoozeMinutes(n)} style={[styles.scopeBtn, snoozeMinutes === n && styles.scopeOn]}>
+                        <Text style={[styles.scopeText, snoozeMinutes === n && styles.scopeTextOn]}>{n} min</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </>
+              ) : mission === 'keyword' ? (
+                <Text style={styles.keyHint}>Strict: keeps ringing until the keyword is typed exactly.</Text>
+              ) : null}
+              {scope === 'family' && mission === 'photo' && <Text style={styles.keyHint}>Photo mission is for personal alarms (each home has its own spot).</Text>}
               {mission === 'photo' && (
                 <View style={styles.photoBox}>
                   {photoThumb ? (
@@ -490,6 +518,7 @@ function AlarmEditor({
               )}
             </View>
 
+            {mission !== 'normal' && (
             <View>
               <View style={styles.keyHead}>
                 <KeyRound size={14} color={ACCENT_2} />
@@ -520,6 +549,7 @@ function AlarmEditor({
                   : `${keyword.length}/${KEYWORD_LENGTH}: needs exactly ${KEYWORD_LENGTH} characters, no spaces.`}
               </Text>
             </View>
+            )}
 
             <View style={styles.sheetActions}>
               <TouchableOpacity onPress={onClose} style={styles.cancelBtn}>

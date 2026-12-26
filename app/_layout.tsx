@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { Stack, useRouter, useSegments, SplashScreen } from 'expo-router';
 import { useAlarmWatcher } from '@/lib/alarm-watcher';
 import { startOfflineSync } from '@/lib/offline';
+import { useNotificationRouting } from '@/lib/notification-routes';
 import { useTimerWatcher } from '@/lib/timer-watcher';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
@@ -54,6 +55,7 @@ export default function RootLayout() {
   }, [session, loading, fontsLoaded, onAuthScreen, onOAuthReturn, onAlarmScreen, router]);
 
   useAlarmWatcher(!!(fontsLoaded || fontError));
+  useNotificationRouting(!!(fontsLoaded || fontError) && !loading && !!session);
 
   if (!fontsLoaded && !fontError) {
     return null;

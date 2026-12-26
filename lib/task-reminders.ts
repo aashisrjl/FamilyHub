@@ -1,6 +1,5 @@
 import { useEffect } from 'react';
 import { AppState, Platform } from 'react-native';
-import { useRouter } from 'expo-router';
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -187,7 +186,6 @@ async function schedule(userId: string | null | undefined) {
 
 /** Run once in the tabs layout: keeps reminders in step with your tasks. */
 export function useTaskReminders() {
-  const router = useRouter();
   const userId = useAuthStore((s) => s.user?.id);
 
   useEffect(() => {
@@ -214,13 +212,4 @@ export function useTaskReminders() {
     };
   }, [userId]);
 
-  useEffect(() => {
-    if (Platform.OS === 'web') return;
-    const sub = Notifications.addNotificationResponseReceivedListener((r) => {
-      const kind = (r.notification.request.content.data as { kind?: string } | undefined)?.kind;
-      if (kind === 'task-reminder') router.push('/(tabs)/tasks');
-      if (kind === 'money-reminder') router.push('/money');
-    });
-    return () => sub.remove();
-  }, [router]);
 }

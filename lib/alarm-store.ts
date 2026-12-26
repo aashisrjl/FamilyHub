@@ -16,9 +16,22 @@ import { comparePhotos, type MatchResult, type PhotoSignature } from './photo-si
  */
 
 export const KEYWORD_LENGTH = 10;
-/** Minutes after the alarm time at which it rings again unless stopped. */
-const NUDGE_MINUTES = [0, 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30];
-/** How many upcoming rings per alarm are scheduled ahead (Android caps alarms at ~500). */
+/**
+ * Minutes after the alarm time at which it rings again unless stopped.
+ * Every minute, with ~1-minute tones, so it keeps sounding even when the app
+ * was swiped away (the app's own looping sound dies with the app).
+ */
+const NUDGE_MINUTES = Array.from({ length: 31 }, (_, i) => i);
+/** Android lets an app schedule ~500 alarms; keep alarm rings well under that. */
+const SCHEDULE_BUDGET = 380;
+/** Normal alarms ring a few times if ignored, then give up. */
+const NORMAL_NUDGES = [0, 2, 5, 10];
+export const SNOOZE_CHOICES = [5, 10, 15] as const;
+export type AlarmMission = 'keyword' | 'photo' | 'normal';
+/** Notification button category for normal alarms (Stop / Snooze). */
+export const NORMAL_CATEGORY = 'alarm-normal';
+export const isStrict = (a: Pick<Alarm, 'mission'>) => (a.mission ?? 'keyword') !== 'normal';
+/** Most upcoming rings per alarm scheduled ahead (fewer when there are many alarms). */
 const OCCURRENCES_AHEAD = 4;
 /** An alarm counts as "going off" for this long after its time. */
 export const RING_WINDOW_MS = 31 * 60 * 1000;
@@ -43,8 +56,10 @@ export interface Alarm {
   tone?: ToneId;
   customToneUri?: string | null;
   customToneName?: string | null;
-  /** How it is stopped: type the keyword, or photograph the reference spot (personal only). */
-  mission?: 'keyword' | 'photo';
+  /** How it is stopped: type the keyword, photograph the reference spot (personal only), or normal (tap Stop / Snooze). */
+  mission?: AlarmMission;
+  /** Normal alarms: snooze length in minutes. */
+  snoozeMinutes?: number;
   photoRef?: PhotoSignature | null;
   photoPreview?: string | null;
 }
@@ -54,9 +69,20 @@ export interface Ringing {
   occurrence: number;
 }
 
+/** A snoozed alarm rings again at `at` (that moment is its occurrence). */
+export interface Snooze {
+  alarmId: string;
+  at: number;
+}
+
 interface AlarmState {
   alarms: Alarm[];
   ringing: Ringing | null;
+  snoozes: Snooze[];
+  /** Normal alarms only: stop now (no keyword). */
+  dismiss: (r?: Ringing) => Promise<void>;
+  /** Normal alarms only: stop now and ring again after the alarm's snooze time. */
+  snooze: (r?: Ringing) => Promise<void>;
   /** occurrence keys already stopped (`id@ms`) */
   stopped: Record<string, number>;
   save: (
@@ -174,7 +200,7 @@ async function cancelAlarmNotifications(filter?: (id: string) => boolean) {
   );
 }
 
-async function dismissShownAlarmNotifications() {
+export async function dismissShownAlarmNotifications() {
   if (Platform.OS === 'web') return;
   try {
     const shown = await Notifications.getPresentedNotificationsAsync();
@@ -201,6 +227,8 @@ type FamilyAlarmRow = {
   enabled: boolean;
   once_at: string | null;
   tone: string | null;
+  mission?: string | null;
+  snooze_minutes?: number | null;
 };
 
 function fromRow(r: FamilyAlarmRow): Alarm {
@@ -216,11 +244,44 @@ function fromRow(r: FamilyAlarmRow): Alarm {
     enabled: r.enabled,
     onceAt: r.once_at ? new Date(r.once_at).getTime() : null,
     tone: builtInTone(r.tone as ToneId).id,
+    mission: r.mission === 'normal' ? 'normal' : 'keyword',
+    snoozeMinutes: r.snooze_minutes ?? 10,
   };
 }
 
 function describe(a: Alarm) {
   return a.label.trim() || 'Alarm';
+}
+
+/** Marks one ring as stopped; optionally schedules a snooze ring instead. */
+async function endOccurrence(r: Ringing, snoozing: boolean, next?: Snooze) {
+  const store = useAlarmStore;
+  const st = store.getState();
+  const cutoff = Date.now() - 3 * 24 * 3600 * 1000;
+  const stopped = Object.fromEntries(Object.entries(st.stopped).filter(([, at]) => at > cutoff));
+  stopped[keyOf(r.alarmId, r.occurrence)] = Date.now();
+  store.setState((s) => ({
+    ringing: s.ringing && s.ringing.alarmId === r.alarmId && s.ringing.occurrence === r.occurrence ? null : s.ringing,
+    stopped,
+    snoozes: [
+      ...s.snoozes.filter((z) => z.at > cutoff && !(z.alarmId === r.alarmId && z.at <= r.occurrence)),
+      ...(next ? [next] : []),
+    ],
+    // a one-time personal alarm is done once stopped (not when snoozed)
+    alarms: snoozing
+      ? s.alarms
+      : s.alarms.map((a) => (a.id === r.alarmId && !a.days.length && scopeOf(a) === 'personal' ? { ...a, enabled: false } : a)),
+  }));
+  await cancelAlarmNotifications((nid) => nid.startsWith(`alarm:${r.alarmId}:${r.occurrence}:`));
+  await dismissShownAlarmNotifications();
+  await store.getState().resync();
+}
+
+/** Ring times for an alarm, including snoozed re-rings. */
+function ringsFor(a: Alarm, snoozes: Snooze[], fromMs: number, toMs: number): number[] {
+  const own = a.enabled ? occurrencesBetween(a, fromMs, toMs) : [];
+  const snoozed = snoozes.filter((z) => z.alarmId === a.id && z.at >= fromMs && z.at <= toMs).map((z) => z.at);
+  return [...own, ...snoozed].sort((x, y) => x - y);
 }
 
 export const useAlarmStore = create<AlarmState>()(
@@ -229,6 +290,7 @@ export const useAlarmStore = create<AlarmState>()(
       alarms: [],
       ringing: null,
       stopped: {},
+      snoozes: [],
 
       save: async (input, ctx) => {
         const scope: AlarmScope = input.scope ?? 'personal';
@@ -243,7 +305,9 @@ export const useAlarmStore = create<AlarmState>()(
             minute: input.minute,
             days,
             label: input.label.trim(),
-            keyword: input.keyword,
+            keyword: input.mission === 'normal' ? '' : input.keyword,
+            mission: input.mission === 'normal' ? 'normal' : 'keyword',
+            snooze_minutes: SNOOZE_CHOICES.includes(input.snoozeMinutes as 5) ? input.snoozeMinutes : 10,
             enabled: true,
             once_at: onceAt ? new Date(onceAt).toISOString() : null,
             tone: builtInTone(input.tone).id,
@@ -281,13 +345,14 @@ export const useAlarmStore = create<AlarmState>()(
           minute: input.minute,
           days,
           label: input.label.trim(),
-          keyword: input.keyword,
+          keyword: input.mission === 'normal' ? '' : input.keyword,
           enabled: true,
           onceAt,
+          snoozeMinutes: SNOOZE_CHOICES.includes(input.snoozeMinutes as 5) ? input.snoozeMinutes : 10,
           tone: input.tone ?? 'classic',
           customToneUri: input.tone === 'custom' ? input.customToneUri ?? null : null,
           customToneName: input.tone === 'custom' ? input.customToneName ?? null : null,
-          mission: input.mission === 'photo' && input.photoRef ? 'photo' : 'keyword',
+          mission: input.mission === 'normal' ? 'normal' : input.mission === 'photo' && input.photoRef ? 'photo' : 'keyword',
           photoRef: input.mission === 'photo' ? input.photoRef ?? null : null,
           photoPreview: input.mission === 'photo' ? input.photoPreview ?? null : null,
         };
@@ -325,7 +390,10 @@ export const useAlarmStore = create<AlarmState>()(
             .eq('id', id);
           if (error) throw new Error('Could not change the family alarm. Check your internet.');
         }
-        set((s) => ({ alarms: s.alarms.map((x) => (x.id === id ? { ...x, enabled, onceAt } : x)) }));
+        set((s) => ({
+          alarms: s.alarms.map((x) => (x.id === id ? { ...x, enabled, onceAt } : x)),
+          snoozes: enabled ? s.snoozes : s.snoozes.filter((z) => z.alarmId !== id),
+        }));
         if (enabled) await ensureAlarmPermission();
         await get().resync();
       },
@@ -338,7 +406,7 @@ export const useAlarmStore = create<AlarmState>()(
           const { error } = await supabase.from('family_alarms').delete().eq('id', id);
           if (error) throw new Error('Could not delete the family alarm. Check your internet.');
         }
-        set((s) => ({ alarms: s.alarms.filter((x) => x.id !== id) }));
+        set((s) => ({ alarms: s.alarms.filter((x) => x.id !== id), snoozes: s.snoozes.filter((z) => z.alarmId !== id) }));
         await get().resync();
       },
 
@@ -354,7 +422,7 @@ export const useAlarmStore = create<AlarmState>()(
         const r = get().ringing;
         if (!r) return true;
         const alarm = get().alarms.find((a) => a.id === r.alarmId);
-        if (alarm && typed !== alarm.keyword) return false;
+        if (alarm && isStrict(alarm) && typed !== alarm.keyword) return false;
         await get().finishRinging();
         return true;
       },
@@ -371,20 +439,25 @@ export const useAlarmStore = create<AlarmState>()(
       finishRinging: async () => {
         const r = get().ringing;
         if (!r) return;
-        const cutoff = Date.now() - 3 * 24 * 3600 * 1000;
-        const stopped = Object.fromEntries(Object.entries(get().stopped).filter(([, at]) => at > cutoff));
-        stopped[keyOf(r.alarmId, r.occurrence)] = Date.now();
-        set((s) => ({
-          ringing: null,
-          stopped,
-          // a one-time alarm is done once stopped
-          alarms: s.alarms.map((a) =>
-            a.id === r.alarmId && !a.days.length && scopeOf(a) === 'personal' ? { ...a, enabled: false } : a
-          ),
-        }));
-        await cancelAlarmNotifications((nid) => nid.startsWith(`alarm:${r.alarmId}:${r.occurrence}:`));
-        await dismissShownAlarmNotifications();
-        await get().resync();
+        await endOccurrence(r, false);
+      },
+
+      dismiss: async (target) => {
+        const r = target ?? get().ringing;
+        if (!r) return;
+        const alarm = get().alarms.find((a) => a.id === r.alarmId);
+        if (alarm && isStrict(alarm)) return; // strict alarms need the keyword / photo
+        await endOccurrence(r, false);
+      },
+
+      snooze: async (target) => {
+        const r = target ?? get().ringing;
+        if (!r) return;
+        const alarm = get().alarms.find((a) => a.id === r.alarmId);
+        if (!alarm || isStrict(alarm)) return;
+        const mins = alarm.snoozeMinutes ?? 10;
+        const at = Math.ceil((Date.now() + mins * 60_000) / 1000) * 1000;
+        await endOccurrence(r, true, { alarmId: alarm.id, at });
       },
 
       /** Re-schedules every enabled alarm's upcoming rings (call on app open). */
@@ -394,22 +467,28 @@ export const useAlarmStore = create<AlarmState>()(
           await ensureChannels();
           await cancelAlarmNotifications();
           const now = Date.now();
-          const { alarms, stopped } = get();
+          const { alarms, stopped, snoozes } = get();
+          const perRing = (a: Alarm) => (isStrict(a) ? NUDGE_MINUTES.length : NORMAL_NUDGES.length);
+          const load = alarms.filter((a) => a.enabled).reduce((n, a) => n + perRing(a), 0) || 1;
+          const ahead = Math.max(1, Math.min(OCCURRENCES_AHEAD, Math.floor(SCHEDULE_BUDGET / load)));
           for (const a of alarms) {
-            if (!a.enabled) continue;
-            const occs = occurrencesBetween(a, now - RING_WINDOW_MS, now + 29 * 24 * 3600 * 1000)
+            const strict = isStrict(a);
+            const occs = ringsFor(a, snoozes, now - RING_WINDOW_MS, now + 29 * 24 * 3600 * 1000)
               .filter((o) => !stopped[keyOf(a.id, o)])
-              .slice(0, OCCURRENCES_AHEAD);
+              .slice(0, ahead);
             for (const occ of occs) {
-              for (const m of NUDGE_MINUTES) {
+              for (const m of strict ? NUDGE_MINUTES : NORMAL_NUDGES) {
                 const at = occ + m * 60 * 1000;
                 if (at <= now + 1000) continue;
                 await Notifications.scheduleNotificationAsync({
                   identifier: `alarm:${a.id}:${occ}:${m}`,
                   content: {
                     title: `⏰ ${describe(a)}${scopeOf(a) === 'family' ? ' · Family' : ''}`,
-                    body:
-                      a.mission === 'photo'
+                    body: !strict
+                      ? m === 0
+                        ? `Tap Stop, or Snooze for ${a.snoozeMinutes ?? 10} min.`
+                        : `Still ringing (${m} min). Tap Stop or Snooze.`
+                      : a.mission === 'photo'
                         ? m === 0
                           ? 'Open FamilyHub and photograph your spot to stop it.'
                           : `Still ringing (${m} min). Photograph your spot to stop it.`
@@ -419,8 +498,9 @@ export const useAlarmStore = create<AlarmState>()(
                     // a custom file can't ring from a closed app: use Classic there
                     sound: builtInTone(a.tone).file,
                     priority: Notifications.AndroidNotificationPriority.MAX,
-                    sticky: true,
+                    sticky: strict,
                     autoDismiss: false,
+                    ...(strict ? {} : { categoryIdentifier: NORMAL_CATEGORY }),
                     data: { kind: 'alarm', alarmId: a.id, occurrence: occ },
                   },
                   trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: new Date(at), channelId: channelForTone(a.tone) },
@@ -436,17 +516,19 @@ export const useAlarmStore = create<AlarmState>()(
     {
       name: 'familyhub-alarms',
       storage: createJSONStorage(() => AsyncStorage),
-      partialize: (s) => ({ alarms: s.alarms, ringing: s.ringing, stopped: s.stopped }),
+      partialize: (s) => ({ alarms: s.alarms, ringing: s.ringing, stopped: s.stopped, snoozes: s.snoozes }),
     }
   )
 );
 
 /** The occurrence that should be ringing right now, if any. */
 export function dueNow(now = Date.now()): Ringing | null {
-  const { alarms, stopped } = useAlarmStore.getState();
+  const { alarms, stopped, snoozes } = useAlarmStore.getState();
   for (const a of alarms) {
-    if (!a.enabled) continue;
-    const occ = occurrencesBetween(a, now - RING_WINDOW_MS, now).pop();
+    const span = isStrict(a) ? RING_WINDOW_MS : 11 * 60 * 1000; // normal alarms give up after ~10 min
+    const occ = ringsFor(a, snoozes ?? [], now - span, now)
+      .filter((o) => !stopped[keyOf(a.id, o)])
+      .pop();
     if (occ != null && !stopped[keyOf(a.id, occ)]) return { alarmId: a.id, occurrence: occ };
   }
   return null;

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
+  AppState,
   BackHandler,
   Easing,
   KeyboardAvoidingView,
@@ -19,7 +20,7 @@ import { AlarmClock, Camera, Lock } from 'lucide-react-native';
 import { ActivityIndicator, Image, TouchableOpacity } from 'react-native';
 import { photoSignature, takeMissionPhoto } from '@/lib/photo-match';
 import { typography } from '@/lib/theme';
-import { formatAlarmTime, KEYWORD_LENGTH, useAlarmStore } from '@/lib/alarm-store';
+import { dismissShownAlarmNotifications, formatAlarmTime, KEYWORD_LENGTH, useAlarmStore } from '@/lib/alarm-store';
 import { playChime } from '@/lib/sound-notifications';
 import { TONES, toneSource } from '@/lib/alarm-tones';
 
@@ -111,6 +112,15 @@ export default function AlarmRing() {
   }, []);
 
   // No way out with the back button.
+  // The app plays its own looping tone here, so clear the alarm notifications
+  // already showing (their minute-long sound would play over it).
+  useEffect(() => {
+    if (!ringing) return;
+    dismissShownAlarmNotifications();
+    const sub = AppState.addEventListener('change', (st) => st === 'active' && dismissShownAlarmNotifications());
+    return () => sub.remove();
+  }, [ringing?.alarmId, ringing?.occurrence]);
+
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => !!useAlarmStore.getState().ringing);
     return () => sub.remove();
@@ -135,12 +145,13 @@ export default function AlarmRing() {
   }, [ringing, router]);
 
   const keyword = alarm?.keyword ?? '';
-  const photoMode = alarm?.mission === 'photo' && !!alarm.photoRef;
+  const normalMode = alarm?.mission === 'normal';
+  const photoMode = !normalMode && alarm?.mission === 'photo' && !!alarm.photoRef;
   const [fails, setFails] = useState(0);
   const [checking, setChecking] = useState(false);
   const [lastScore, setLastScore] = useState<number | null>(null);
   const [photoMsg, setPhotoMsg] = useState<string | null>(null);
-  const showKeyword = !photoMode || fails >= 3;
+  const showKeyword = !normalMode && (!photoMode || fails >= 3);
 
   const snap = async () => {
     setPhotoMsg(null);
@@ -208,6 +219,19 @@ export default function AlarmRing() {
           <Text style={styles.label}>{alarm?.label || 'Alarm'}</Text>
           {ringingFor > 0 && <Text style={styles.since}>Ringing for {ringingFor} min</Text>}
         </View>
+
+        {normalMode && (
+          <View style={[styles.card, { gap: 12 }]}>
+            <TouchableOpacity onPress={() => useAlarmStore.getState().dismiss()} activeOpacity={0.85}>
+              <LinearGradient colors={['#FFC857', '#FF8A4C']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.snapBtn}>
+                <Text style={[styles.snapText, { fontSize: 20 }]}>Stop</Text>
+              </LinearGradient>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => useAlarmStore.getState().snooze()} activeOpacity={0.85} style={styles.snoozeBtn}>
+              <Text style={styles.snoozeText}>Snooze {alarm?.snoozeMinutes ?? 10} min</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {photoMode && (
           <View style={styles.card}>
@@ -287,6 +311,8 @@ export default function AlarmRing() {
 }
 
 const styles = StyleSheet.create({
+  snoozeBtn: { borderRadius: 16, paddingVertical: 16, alignItems: 'center', borderWidth: 1.5, borderColor: 'rgba(255,244,240,0.35)' },
+  snoozeText: { color: INK, fontSize: 17, fontFamily: typography.fontFamilyBold },
   fill: { flex: 1 },
   top: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingTop: 40, gap: 6 },
   iconWrap: { width: 120, height: 120, alignItems: 'center', justifyContent: 'center', marginBottom: 10 },

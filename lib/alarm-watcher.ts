@@ -3,6 +3,7 @@ import { AppState, Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import { useRouter, useSegments } from 'expo-router';
 import { dueNow, useAlarmStore, type Ringing } from './alarm-store';
+import { handleAlarmAction } from './alarm-actions';
 import { useAuthStore } from './auth-store';
 import { supabase } from './supabase';
 
@@ -77,10 +78,14 @@ export function useAlarmWatcher(navReady: boolean) {
     if (!hydrated || Platform.OS === 'web') return;
     const ring = (r: Ringing | null) => r && useAlarmStore.getState().startRinging(r);
     const a = Notifications.addNotificationReceivedListener((n) => ring(fromNotification(n)));
-    const b = Notifications.addNotificationResponseReceivedListener((resp) => ring(fromNotification(resp.notification)));
-    Notifications.getLastNotificationResponseAsync()
-      .then((resp) => ring(fromNotification(resp?.notification)))
-      .catch(() => {});
+    // Stop / Snooze buttons (normal alarms) stop it; a plain tap opens the ring screen.
+    const onResponse = async (resp: Notifications.NotificationResponse | null) => {
+      if (!resp) return;
+      if (await handleAlarmAction(resp)) return;
+      ring(fromNotification(resp.notification));
+    };
+    const b = Notifications.addNotificationResponseReceivedListener(onResponse);
+    Notifications.getLastNotificationResponseAsync().then(onResponse).catch(() => {});
     return () => {
       a.remove();
       b.remove();
